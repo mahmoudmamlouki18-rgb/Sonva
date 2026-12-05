@@ -17,12 +17,10 @@ import kotlinx.coroutines.flow.asStateFlow
 private const val AUX_REVERB_TAG = "SonvaAuxReverb"
 
 /**
- * Send level (`0.0f..1.0f`) applied to ExoPlayer's auxiliary reverb send when Reverb is active.
- *
- * `0.40f` (~ -8 dB send gain into Android's shared auxiliary PresetReverb bus) delivers clear,
- * audible room ambience across all 6 room/hall/plate presets while preserving dry vocal and
- * instrumental definition and leaving headroom alongside Pegel's EQ/Bass/Loudness processing.
+ * Default percentage (`40%`) and corresponding Float send level (`0.40f`) applied to ExoPlayer's
+ * auxiliary reverb send unless customized by the user.
  */
+const val DEFAULT_AUX_REVERB_SEND_PERCENT = 40
 const val DEFAULT_AUX_REVERB_SEND_LEVEL = 0.40f
 
 /**
@@ -31,6 +29,10 @@ const val DEFAULT_AUX_REVERB_SEND_LEVEL = 0.40f
  */
 sealed interface AuxReverbStatus {
   data object Off : AuxReverbStatus
+
+  data class ZeroSendMuted(
+    val room: ReverbRoom,
+  ) : AuxReverbStatus
 
   data class WaitingForAudioTrack(
     val room: ReverbRoom,
@@ -164,15 +166,9 @@ class ExoPlayerAuxReverbSink(
  */
 class SonvaAuxReverbController(
   private val effectFactory: AuxReverbEffectFactory = AndroidPresetReverbFactory(),
-  private val activeSendLevel: Float = DEFAULT_AUX_REVERB_SEND_LEVEL,
+  initialSendLevelPercent: Int = DEFAULT_AUX_REVERB_SEND_PERCENT,
   private val logger: (String) -> Unit = { msg -> Log.i(AUX_REVERB_TAG, msg) },
 ) {
-  init {
-    require(activeSendLevel in 0.01f..1.0f) {
-      "activeSendLevel must be in (0.01f..1.0f], got $activeSendLevel"
-    }
-  }
-
   private val lock = Any()
   private val _status = MutableStateFlow<AuxReverbStatus>(AuxReverbStatus.Off)
   val status: StateFlow<AuxReverbStatus> = _status.asStateFlow()
@@ -186,6 +182,9 @@ class SonvaAuxReverbController(
   private var masterEnabled: Boolean = false
   private var isPlaying: Boolean = false
   private var audioSessionId: Int = 0
+  private var sendLevelPercent: Int = initialSendLevelPercent.coerceIn(0, 100)
+
+  fun currentSendLevelPercent(): Int = synchronized(lock) { sendLevelPercent }
 
   fun attachPlayer(sink: AuxReverbPlayerSink, audioSessionId: Int, isPlaying: Boolean) {
     synchronized(lock) {
@@ -207,18 +206,31 @@ class SonvaAuxReverbController(
     )
   }
 
+  fun setSendLevelPercent(percent: Int) {
+    val clean = percent.coerceIn(0, 100)
+    synchronized(lock) {
+      if (this.sendLevelPercent == clean) return
+      this.sendLevelPercent = clean
+      reconcileLocked(forceReattachAux = true)
+    }
+  }
+
   fun updateConfig(
     room: ReverbRoom,
     masterEnabled: Boolean,
     isPlaying: Boolean = this.isPlaying,
     audioSessionId: Int = this.audioSessionId,
+    sendLevelPercent: Int = this.sendLevelPercent,
   ) {
+    val cleanPercent = sendLevelPercent.coerceIn(0, 100)
     synchronized(lock) {
+      val sendChanged = this.sendLevelPercent != cleanPercent
       this.desiredRoom = room
       this.masterEnabled = masterEnabled
       this.isPlaying = isPlaying
       this.audioSessionId = audioSessionId.coerceAtLeast(0)
-      reconcileLocked(forceReattachAux = false)
+      this.sendLevelPercent = cleanPercent
+      reconcileLocked(forceReattachAux = sendChanged)
     }
   }
 
@@ -262,6 +274,15 @@ class SonvaAuxReverbController(
     }
 
     val sink = playerSink
+    if (sendLevelPercent <= 0) {
+      if (sink != null) {
+        stopSendingWhileInactiveLocked(sink)
+      }
+      _status.value = AuxReverbStatus.ZeroSendMuted(room)
+      logger("Auxiliary reverb muted at 0% send level (room=$room preserved)")
+      return
+    }
+
     if (sink == null) {
       detachAndReleaseEffectLocked()
       _status.value = AuxReverbStatus.WaitingForAudioTrack(room)
@@ -333,17 +354,20 @@ class SonvaAuxReverbController(
         _status.value = AuxReverbStatus.UnavailableOnDevice(room, reason)
         return
       }
-      if (forceReattachAux || _status.value !is AuxReverbStatus.ActiveAttached) {
-        sink.applyAuxEffectInfo(activeEffectId, activeSendLevel)
+      val sendFloat = percentToSendLevel(sendLevelPercent)
+      val previousStatus = _status.value
+      val sendChanged = (previousStatus as? AuxReverbStatus.ActiveAttached)?.sendLevel != sendFloat
+      if (forceReattachAux || previousStatus !is AuxReverbStatus.ActiveAttached || sendChanged) {
+        sink.applyAuxEffectInfo(activeEffectId, sendFloat)
       }
       _status.value = AuxReverbStatus.ActiveAttached(
         room = room,
         effectId = activeEffectId,
-        sendLevel = activeSendLevel,
+        sendLevel = sendFloat,
       )
       logger(
         "Auxiliary PresetReverb ACTIVE (room=$room, effectId=$activeEffectId, " +
-          "sendLevel=$activeSendLevel, playerAudioSessionId=$audioSessionId)"
+          "sendLevel=$sendFloat, playerAudioSessionId=$audioSessionId)"
       )
     } catch (t: Throwable) {
       val reason = t.message ?: t::class.java.simpleName
@@ -390,6 +414,9 @@ class SonvaAuxReverbController(
   }
 
   companion object {
+    fun percentToSendLevel(percent: Int): Float =
+      percent.coerceIn(0, 100) / 100f
+
     fun presetCodeOf(room: ReverbRoom): Short = when (room) {
       ReverbRoom.NONE -> PresetReverb.PRESET_NONE
       ReverbRoom.SMALL_ROOM -> PresetReverb.PRESET_SMALLROOM

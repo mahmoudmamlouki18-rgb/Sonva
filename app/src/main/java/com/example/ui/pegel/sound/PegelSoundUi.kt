@@ -52,6 +52,7 @@ data class PegelSoundUi(
   val showReverb: Boolean = false,
   val showBalance: Boolean = false,
   val masterVolumePercent: Int = PegelSettings.MASTER_VOLUME_DEFAULT_PERCENT,
+  val reverbSendLevelPercent: Int = PegelSettings.REVERB_SEND_DEFAULT_PERCENT,
 ) {
   val isOverMaxSafeVolume: Boolean
     get() = masterVolumePercent > PegelSettings.MASTER_VOLUME_DEFAULT_PERCENT
@@ -69,7 +70,8 @@ fun activePegelEffects(
   if (
     state.reverb != ReverbRoom.NONE &&
     auxReverbStatus is AuxReverbStatus.ActiveAttached &&
-    auxReverbStatus.room == state.reverb
+    auxReverbStatus.room == state.reverb &&
+    auxReverbStatus.sendLevel > 0f
   ) {
     add(PegelActiveEffect.REVERB)
   }
@@ -119,5 +121,6 @@ fun buildPegelSoundUi(
     showReverb = settings.showReverb,
     showBalance = settings.showBalance,
     masterVolumePercent = settings.masterVolumePercent,
+    reverbSendLevelPercent = settings.reverbSendLevelPercent,
   )
 }

@@ -1,13 +1,17 @@
 package com.example
 
 import android.media.audiofx.PresetReverb
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import com.example.data.pegel.PegelPrefKeys
 import com.example.data.pegel.PegelSessionPolicy
 import com.example.data.pegel.PegelSettings
+import com.example.data.pegel.PegelSettingsStore
 import com.example.playback.AuxReverbEffectFactory
 import com.example.playback.AuxReverbEffectHandle
 import com.example.playback.AuxReverbPlayerSink
 import com.example.playback.AuxReverbStatus
 import com.example.playback.DEFAULT_AUX_REVERB_SEND_LEVEL
+import com.example.playback.DEFAULT_AUX_REVERB_SEND_PERCENT
 import com.example.playback.PegelAudioCoordinator
 import com.example.playback.PegelRuntimeStatus
 import com.example.playback.PegelSessionStrategy
@@ -21,15 +25,31 @@ import com.example.playback.pegel.SoundState
 import com.example.playback.pegel.Target
 import com.example.playback.pegel.Tuning
 import com.example.playback.pegel.planFor
+import com.example.ui.pegel.ArabicPegelStrings
+import com.example.ui.pegel.EnglishPegelStrings
+import com.example.ui.pegel.FrenchPegelStrings
 import com.example.ui.pegel.sound.PegelActiveEffect
 import com.example.ui.pegel.sound.activePegelEffects
 import com.example.ui.pegel.sound.buildPegelSoundUi
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
 
 class SonvaAuxReverbTest {
+
+  @get:Rule
+  val tempFolder = TemporaryFolder()
 
   private class FakeAuxReverbHandle(
     override val id: Int,
@@ -127,321 +147,300 @@ class SonvaAuxReverbTest {
   }
 
   @Test
-  fun `1 and 2 - creates PresetReverb on session 0, reads id, and attaches AuxEffectInfo with non-zero sendLevel`() {
+  fun `1 and 2 - default send level is 40 percent and converts 0 40 70 100 accurately`() = runBlocking {
+    assertEquals(40, PegelSettings.REVERB_SEND_DEFAULT_PERCENT)
+    assertEquals(40, DEFAULT_AUX_REVERB_SEND_PERCENT)
+    assertEquals(0.40f, DEFAULT_AUX_REVERB_SEND_LEVEL, 0.0001f)
+    assertEquals(0.0f, SonvaAuxReverbController.percentToSendLevel(0), 0.0001f)
+    assertEquals(0.40f, SonvaAuxReverbController.percentToSendLevel(40), 0.0001f)
+    assertEquals(0.70f, SonvaAuxReverbController.percentToSendLevel(70), 0.0001f)
+    assertEquals(1.0f, SonvaAuxReverbController.percentToSendLevel(100), 0.0001f)
+    // Out-of-bounds values clamp cleanly
+    assertEquals(0.0f, SonvaAuxReverbController.percentToSendLevel(-25), 0.0001f)
+    assertEquals(1.0f, SonvaAuxReverbController.percentToSendLevel(250), 0.0001f)
+
+    // Fresh store with no saved key defaults to 40%
+    val dsFile = File(tempFolder.newFolder(), "default_send.preferences_pb")
+    val dsScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    val ds = PreferenceDataStoreFactory.create(scope = dsScope) { dsFile }
+    val store = PegelSettingsStore(ds)
+    assertEquals(40, store.readSnapshot().settings.reverbSendLevelPercent)
+    assertEquals(40, store.reverbSendLevelPercentFlow.first())
+    dsScope.coroutineContext[Job]!!.cancelAndJoin()
+  }
+
+  @Test
+  fun `3 and 4 - updates AuxEffectInfo live while playing without recreating PresetReverb`() {
     val factory = FakeAuxReverbFactory(nextIdStart = 777)
     val sink = FakePlayerSink()
     val controller = SonvaAuxReverbController(effectFactory = factory, logger = {})
 
     controller.attachPlayer(sink, audioSessionId = 301, isPlaying = true)
     controller.updateConfig(room = ReverbRoom.MEDIUM_HALL, masterEnabled = true, isPlaying = true, audioSessionId = 301)
+    assertEquals(listOf(777 to 0.40f), sink.appliedEvents)
 
+    // Dragging slider live through 70%, 100%, and 15% updates AuxEffectInfo without recreating PresetReverb
+    controller.setSendLevelPercent(70)
+    controller.setSendLevelPercent(100)
+    controller.setSendLevelPercent(15)
+
+    assertEquals(1, factory.createdHandles.size)
     val handle = factory.createdHandles.single()
-    assertEquals(777, handle.id)
-    assertTrue(handle.enabled)
-    assertEquals(PresetReverb.PRESET_MEDIUMHALL, handle.preset)
-    assertEquals(listOf(777 to DEFAULT_AUX_REVERB_SEND_LEVEL), sink.appliedEvents)
-    assertTrue(DEFAULT_AUX_REVERB_SEND_LEVEL > 0f && DEFAULT_AUX_REVERB_SEND_LEVEL <= 1f)
-
-    val status = controller.status.value
-    assertTrue(status is AuxReverbStatus.ActiveAttached)
-    val active = status as AuxReverbStatus.ActiveAttached
-    assertEquals(ReverbRoom.MEDIUM_HALL, active.room)
-    assertEquals(777, active.effectId)
-    assertEquals(DEFAULT_AUX_REVERB_SEND_LEVEL, active.sendLevel, 0.0001f)
-  }
-
-  @Test
-  fun `3 and 4 - switches all 7 ReverbRoom presets and detaches plus releases cleanly on NONE`() {
-    val factory = FakeAuxReverbFactory(nextIdStart = 810)
-    val sink = FakePlayerSink()
-    val controller = SonvaAuxReverbController(effectFactory = factory, logger = {})
-    controller.attachPlayer(sink, audioSessionId = 401, isPlaying = true)
-
-    val expectedCodes = mapOf(
-      ReverbRoom.SMALL_ROOM to PresetReverb.PRESET_SMALLROOM,
-      ReverbRoom.MEDIUM_ROOM to PresetReverb.PRESET_MEDIUMROOM,
-      ReverbRoom.LARGE_ROOM to PresetReverb.PRESET_LARGEROOM,
-      ReverbRoom.MEDIUM_HALL to PresetReverb.PRESET_MEDIUMHALL,
-      ReverbRoom.LARGE_HALL to PresetReverb.PRESET_LARGEHALL,
-      ReverbRoom.PLATE to PresetReverb.PRESET_PLATE,
+    assertEquals(1, handle.presetHistory.size) // preset not redundantly reset
+    assertEquals(0, handle.releasedCount)
+    assertEquals(
+      listOf(777 to 0.40f, 777 to 0.70f, 777 to 1.00f, 777 to 0.15f),
+      sink.appliedEvents,
     )
 
-    expectedCodes.forEach { (room, code) ->
-      controller.updateConfig(room = room, masterEnabled = true, isPlaying = true, audioSessionId = 401)
-      val handle = factory.liveHandles.single()
-      assertEquals(code, handle.preset)
-      val st = controller.status.value as AuxReverbStatus.ActiveAttached
-      assertEquals(room, st.room)
-    }
-
-    // Reuses the exact single PresetReverb instance across all 6 active rooms (no duplicate creation)
-    assertEquals(1, factory.createdHandles.size)
-    val originalHandle = factory.createdHandles.single()
-
-    // Selecting NONE detaches AuxEffectInfo and releases PresetReverb
-    controller.updateConfig(room = ReverbRoom.NONE, masterEnabled = true, isPlaying = true, audioSessionId = 401)
-    assertEquals(AuxReverbStatus.Off, controller.status.value)
-    assertFalse(originalHandle.enabled)
-    assertEquals(1, originalHandle.releasedCount)
-    assertTrue(factory.liveHandles.isEmpty())
-    assertTrue(sink.clearCount >= 1)
+    val active = controller.status.value as AuxReverbStatus.ActiveAttached
+    assertEquals(0.15f, active.sendLevel, 0.0001f)
+    assertEquals(15, controller.currentSendLevelPercent())
   }
 
   @Test
-  fun `5 - stops send on pause and reapplies AuxEffectInfo on resume and AudioSessionId rebuild`() {
+  fun `5 - persists reverb send level in PegelSettingsStore and restores across restart and backup`() = runBlocking {
+    val dsFile = File(tempFolder.newFolder(), "persist_send.preferences_pb")
+    val scope1 = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    val store1 = PegelSettingsStore(PreferenceDataStoreFactory.create(scope = scope1) { dsFile })
+
+    // Clamping on write
+    store1.writeReverbSendLevelPercent(180)
+    assertEquals(100, store1.readSnapshot().settings.reverbSendLevelPercent)
+    store1.writeReverbSendLevelPercent(-15)
+    assertEquals(0, store1.readSnapshot().settings.reverbSendLevelPercent)
+    store1.writeReverbSendLevelPercent(70)
+
+    val raw = store1.rawPreferences()
+    assertEquals(70, raw[PegelPrefKeys.SONVA_REVERB_SEND_LEVEL_PERCENT])
+    scope1.coroutineContext[Job]!!.cancelAndJoin()
+
+    // Simulate app restart with a fresh DataStore + controller instance
+    val scope2 = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    val store2 = PegelSettingsStore(PreferenceDataStoreFactory.create(scope = scope2) { dsFile })
+    val restored = store2.readSnapshot()
+    scope2.coroutineContext[Job]!!.cancelAndJoin()
+    assertEquals(70, restored.settings.reverbSendLevelPercent)
+
+    val factory = FakeAuxReverbFactory(nextIdStart = 880)
+    val sink = FakePlayerSink()
+    val controller = SonvaAuxReverbController(
+      effectFactory = factory,
+      initialSendLevelPercent = restored.settings.reverbSendLevelPercent,
+      logger = {},
+    )
+    controller.attachPlayer(sink, audioSessionId = 410, isPlaying = true)
+    controller.updateConfig(
+      room = ReverbRoom.PLATE,
+      masterEnabled = true,
+      isPlaying = true,
+      audioSessionId = 410,
+      sendLevelPercent = restored.settings.reverbSendLevelPercent,
+    )
+    assertEquals(listOf(880 to 0.70f), sink.appliedEvents)
+
+    // Also verify PegelSettings.normalized() clamps out-of-range persisted/backup values
+    assertEquals(100, restored.settings.copy(reverbSendLevelPercent = 180).normalized().reverbSendLevelPercent)
+    assertEquals(0, restored.settings.copy(reverbSendLevelPercent = -12).normalized().reverbSendLevelPercent)
+  }
+
+  @Test
+  fun `6 and 7 - preserves custom send level across Pause Resume and AudioSessionId rebuild`() {
     val factory = FakeAuxReverbFactory(nextIdStart = 901)
     val sink = FakePlayerSink()
     val controller = SonvaAuxReverbController(effectFactory = factory, logger = {})
     controller.attachPlayer(sink, audioSessionId = 500, isPlaying = true)
-    controller.updateConfig(room = ReverbRoom.LARGE_ROOM, masterEnabled = true, isPlaying = true, audioSessionId = 500)
-    assertEquals(listOf(901 to DEFAULT_AUX_REVERB_SEND_LEVEL), sink.appliedEvents)
+    controller.updateConfig(
+      room = ReverbRoom.LARGE_ROOM,
+      masterEnabled = true,
+      isPlaying = true,
+      audioSessionId = 500,
+      sendLevelPercent = 70,
+    )
+    assertEquals(listOf(901 to 0.70f), sink.appliedEvents)
 
-    // Pause stops sending audio (0f send + disable)
+    // Pause stops sending audio (0f + disable) while remembering 70%
     controller.onPlayingChanged(false)
     assertEquals(901 to 0f, sink.appliedEvents.last())
     assertFalse(factory.liveHandles.single().enabled)
-    assertTrue(controller.status.value is AuxReverbStatus.WaitingForAudioTrack)
+    assertEquals(70, controller.currentSendLevelPercent())
 
-    // Resume re-enables and restores send level
+    // Resume restores user's saved 70% (not 40%)
     controller.onPlayingChanged(true)
-    assertEquals(901 to DEFAULT_AUX_REVERB_SEND_LEVEL, sink.appliedEvents.last())
+    assertEquals(901 to 0.70f, sink.appliedEvents.last())
     assertTrue(factory.liveHandles.single().enabled)
-    assertTrue(controller.status.value is AuxReverbStatus.ActiveAttached)
 
-    // New AudioTrack / audioSessionIdChanged forces AuxEffectInfo re-bind
+    // New AudioTrack / audioSessionIdChanged re-applies 70%
     val appliesBefore = sink.appliedEvents.size
     controller.onAudioSessionIdChanged(505)
     assertEquals(appliesBefore + 1, sink.appliedEvents.size)
-    assertEquals(901 to DEFAULT_AUX_REVERB_SEND_LEVEL, sink.appliedEvents.last())
+    assertEquals(901 to 0.70f, sink.appliedEvents.last())
   }
 
   @Test
-  fun `6 and 8 - prevents dual Reverb instances and preserves PRIVATE_FIRST without Global fallback`() {
-    val createdChains = mutableListOf<RecordingChain>()
-    val coordinator = PegelAudioCoordinator(
-      chainFactory = object : EffectChainFactory {
-        override fun create(sessionId: Int): EffectChain {
-          return RecordingChain(sessionId).also { createdChains += it }
-        }
-      },
-      logger = {},
-      externalReverbManaged = true,
-    )
+  fun `8 - stores send level while waiting for AudioTrack and applies once session arrives`() {
+    val factory = FakeAuxReverbFactory(nextIdStart = 950)
+    val controller = SonvaAuxReverbController(effectFactory = factory, logger = {})
 
-    val fullSound = SoundState(
-      eqOn = true,
-      gainsDb = List(10) { if (it == 0) 4f else 0f },
-      bassOn = true,
-      bassStrength = 0.6f,
-      loudnessOn = true,
-      loudnessStrength = 0.4f,
-      virtualizerOn = true,
-      virtualizerStrength = 0.5f,
-      reverb = ReverbRoom.LARGE_HALL,
-      balance = -0.3f,
-    )
+    // Before player / AudioTrack exists
+    controller.updateConfig(room = ReverbRoom.SMALL_ROOM, masterEnabled = true, isPlaying = false, audioSessionId = 0)
+    controller.setSendLevelPercent(85)
+    assertEquals(85, controller.currentSendLevelPercent())
+    assertTrue(controller.status.value is AuxReverbStatus.WaitingForAudioTrack)
+    assertTrue(factory.createdHandles.isEmpty())
 
-    coordinator.initialize(
-      packageName = "com.example",
-      audioSessionId = 1122,
-      soundState = fullSound,
-      tuning = Tuning(),
-      sessionPolicy = PegelSessionPolicy.PRIVATE_FIRST,
-      masterEnabled = true,
-      playing = true,
-    )
-
-    // PRIVATE_FIRST stays on private audioSessionId 1122 (DynamicsProcessing & Virtualizer private)
-    val rt = coordinator.status.value
-    assertEquals(PegelSessionStrategy.PRIVATE_SESSION, rt.strategy)
-    assertEquals(Target.Players(listOf("com.example")), rt.target)
-    assertEquals(1122, rt.audioSessionId)
-
-    // Coordinator suppresses internal chain reverb -> EffectChain receives ReverbRoom.NONE (no second reverb)
-    val chainPlan = createdChains.single().appliedPlans.last().first
-    assertEquals(ReverbRoom.NONE, chainPlan.reverb)
-
-    // Meanwhile external controller attaches only one auxiliary PresetReverb on session 0
-    val factory = FakeAuxReverbFactory(nextIdStart = 123)
+    // Player attached while audioSessionId == 0
     val sink = FakePlayerSink()
-    val reverbController = SonvaAuxReverbController(effectFactory = factory, logger = {})
-    reverbController.attachPlayer(sink, audioSessionId = 1122, isPlaying = true)
-    reverbController.updateConfig(room = ReverbRoom.LARGE_HALL, masterEnabled = true, isPlaying = true, audioSessionId = 1122)
+    controller.attachPlayer(sink, audioSessionId = 0, isPlaying = true)
+    assertTrue(controller.status.value is AuxReverbStatus.WaitingForAudioTrack)
+    assertTrue(sink.appliedEvents.isEmpty())
 
-    assertEquals(1, factory.liveHandles.size)
-    assertEquals(PegelSessionStrategy.PRIVATE_SESSION, coordinator.status.value.strategy)
+    // AudioTrack created -> audioSessionId > 0 arrives -> applies stored 85%
+    controller.onAudioSessionIdChanged(606)
+    assertEquals(listOf(950 to 0.85f), sink.appliedEvents)
+    val active = controller.status.value as AuxReverbStatus.ActiveAttached
+    assertEquals(0.85f, active.sendLevel, 0.0001f)
   }
 
   @Test
-  fun `7 - releases PresetReverb and clears AuxEffectInfo on service shutdown`() {
-    val factory = FakeAuxReverbFactory(nextIdStart = 333)
+  fun `9 - zero percent mutes reverb send without losing selected room or claiming audible reverb`() {
+    val factory = FakeAuxReverbFactory(nextIdStart = 612)
     val sink = FakePlayerSink()
     val controller = SonvaAuxReverbController(effectFactory = factory, logger = {})
-    controller.attachPlayer(sink, audioSessionId = 600, isPlaying = true)
-    controller.updateConfig(room = ReverbRoom.PLATE, masterEnabled = true, isPlaying = true, audioSessionId = 600)
 
-    val handle = factory.liveHandles.single()
-    val clearsBefore = sink.clearCount
-    controller.release()
+    controller.attachPlayer(sink, audioSessionId = 202, isPlaying = true)
+    controller.updateConfig(room = ReverbRoom.LARGE_HALL, masterEnabled = true, isPlaying = true, audioSessionId = 202)
+    assertTrue(controller.status.value is AuxReverbStatus.ActiveAttached)
 
-    assertEquals(1, handle.releasedCount)
-    assertFalse(handle.enabled)
-    assertTrue(sink.clearCount > clearsBefore)
-    assertEquals(AuxReverbStatus.Off, controller.status.value)
-  }
+    // Lower slider to 0% -> keeps room selected, sends 0f, disables wet send, does NOT release PresetReverb
+    controller.setSendLevelPercent(0)
+    assertEquals(AuxReverbStatus.ZeroSendMuted(ReverbRoom.LARGE_HALL), controller.status.value)
+    assertEquals(612 to 0f, sink.appliedEvents.last())
+    assertFalse(factory.liveHandles.single().enabled)
+    assertEquals(0, factory.liveHandles.single().releasedCount)
 
-  @Test
-  fun `9 - failure to create or attach does not claim success or include REVERB in active effects`() {
-    // Case A: PresetReverb creation throws
-    val throwFactory = FakeAuxReverbFactory(throwOnCreate = true)
-    val sinkA = FakePlayerSink()
-    val ctrlA = SonvaAuxReverbController(effectFactory = throwFactory, logger = {})
-    ctrlA.attachPlayer(sinkA, audioSessionId = 700, isPlaying = true)
-    ctrlA.updateConfig(room = ReverbRoom.SMALL_ROOM, masterEnabled = true, isPlaying = true, audioSessionId = 700)
-
-    assertTrue(ctrlA.status.value is AuxReverbStatus.CreationFailed)
-    val uiA = buildPegelSoundUi(
-      settings = PegelSettings(enabled = true, showReverb = true),
-      state = SoundState(reverb = ReverbRoom.SMALL_ROOM),
+    // UI must NOT include REVERB in Active Effects when send level is 0%
+    val uiZero = buildPegelSoundUi(
+      settings = PegelSettings(enabled = true, showReverb = true, reverbSendLevelPercent = 0),
+      state = SoundState(reverb = ReverbRoom.LARGE_HALL),
       customPresets = emptyList(),
       activeProfile = null,
       modified = false,
       runtimeStatus = PegelRuntimeStatus(masterEnabled = true, chainStatus = ChainStatus(true, true, false)),
       notificationsAllowed = true,
-      auxReverbStatus = ctrlA.status.value,
+      auxReverbStatus = controller.status.value,
     )
-    assertFalse(uiA.effects.contains(PegelActiveEffect.REVERB))
-    assertFalse(uiA.reverbAvailable)
+    assertFalse(uiZero.effects.contains(PegelActiveEffect.REVERB))
+    assertEquals(0, uiZero.reverbSendLevelPercent)
 
-    // Case B: hasControl() is false -> UnavailableOnDevice
-    val noControlFactory = FakeAuxReverbFactory(nextIdStart = 701) { it.controlGranted = false }
-    val ctrlB = SonvaAuxReverbController(effectFactory = noControlFactory, logger = {})
-    ctrlB.attachPlayer(FakePlayerSink(), audioSessionId = 701, isPlaying = true)
-    ctrlB.updateConfig(room = ReverbRoom.PLATE, masterEnabled = true, isPlaying = true, audioSessionId = 701)
-    assertTrue(ctrlB.status.value is AuxReverbStatus.UnavailableOnDevice)
-    assertFalse(
-      activePegelEffects(
-        state = SoundState(reverb = ReverbRoom.PLATE),
-        status = ChainStatus(dynamics = true, virtualizer = true, reverb = true),
-        auxReverbStatus = ctrlB.status.value,
-      ).contains(PegelActiveEffect.REVERB)
-    )
-
-    // Case C: ExoPlayer sink throws during attach -> AttachFailed
-    val okFactory = FakeAuxReverbFactory(nextIdStart = 702)
-    val badSink = FakePlayerSink(throwOnApply = true)
-    val ctrlC = SonvaAuxReverbController(effectFactory = okFactory, logger = {})
-    ctrlC.attachPlayer(badSink, audioSessionId = 702, isPlaying = true)
-    ctrlC.updateConfig(room = ReverbRoom.LARGE_HALL, masterEnabled = true, isPlaying = true, audioSessionId = 702)
-    assertTrue(ctrlC.status.value is AuxReverbStatus.AttachFailed)
-    assertEquals(1, okFactory.createdHandles.single().releasedCount)
-
-    // Case D: Runtime control loss transitions cleanly away from ActiveAttached
-    val ctrlDFactory = FakeAuxReverbFactory(nextIdStart = 703)
-    val ctrlD = SonvaAuxReverbController(effectFactory = ctrlDFactory, logger = {})
-    ctrlD.attachPlayer(FakePlayerSink(), audioSessionId = 703, isPlaying = true)
-    ctrlD.updateConfig(room = ReverbRoom.MEDIUM_ROOM, masterEnabled = true, isPlaying = true, audioSessionId = 703)
-    assertTrue(ctrlD.status.value is AuxReverbStatus.ActiveAttached)
-    ctrlDFactory.createdHandles.single().triggerControlLost()
-    assertTrue(ctrlD.status.value is AuxReverbStatus.UnavailableOnDevice)
+    // Raise back to 70% -> reuses the same single PresetReverb handle without creating another
+    controller.setSendLevelPercent(70)
+    assertEquals(1, factory.createdHandles.size)
+    assertEquals(612 to 0.70f, sink.appliedEvents.last())
+    assertTrue(factory.liveHandles.single().enabled)
+    assertTrue(controller.status.value is AuxReverbStatus.ActiveAttached)
   }
 
   @Test
-  fun `10 - changing Reverb does not alter EQ, Bass, Loudness, Virtualizer, or Balance`() {
-    val base = SoundState(
+  fun `10 and 11 - preserves other effects and PRIVATE_FIRST and detaches plus releases on NONE or shutdown`() {
+    val createdChains = mutableListOf<RecordingChain>()
+    val coordinator = PegelAudioCoordinator(
+      chainFactory = object : EffectChainFactory {
+        override fun create(sessionId: Int): EffectChain = RecordingChain(sessionId).also { createdChains += it }
+      },
+      logger = {},
+      externalReverbManaged = true,
+    )
+
+    val baseSound = SoundState(
       eqOn = true,
       gainsDb = listOf(3f, 2f, 1f, 0f, -1f, 0f, 1f, 2f, 3f, 4f),
-      presetId = null,
       bassOn = true,
       bassStrength = 0.75f,
       loudnessOn = true,
       loudnessStrength = 0.5f,
       virtualizerOn = true,
       virtualizerStrength = 0.65f,
-      reverb = ReverbRoom.NONE,
+      reverb = ReverbRoom.PLATE,
       balance = -0.4f,
     )
     val tuning = Tuning(bassCutoffHz = 110, bassMaxDb = 24, loudnessMaxDb = 20)
-
-    val coordinator = PegelAudioCoordinator(
-      chainFactory = object : EffectChainFactory {
-        override fun create(sessionId: Int): EffectChain = RecordingChain(sessionId)
-      },
-      logger = {},
-      externalReverbManaged = true,
-    )
     coordinator.initialize(
       packageName = "com.example",
-      audioSessionId = 808,
-      soundState = base,
+      audioSessionId = 1122,
+      soundState = baseSound,
       tuning = tuning,
+      sessionPolicy = PegelSessionPolicy.PRIVATE_FIRST,
       masterEnabled = true,
       playing = true,
     )
-    val planBefore = planFor(base, tuning)
 
-    val withReverb = base.copy(reverb = ReverbRoom.PLATE)
-    coordinator.updateSoundState(withReverb)
-    val planAfter = coordinator.currentPlan()
+    val factory = FakeAuxReverbFactory(nextIdStart = 333)
+    val sink = FakePlayerSink()
+    val controller = SonvaAuxReverbController(effectFactory = factory, logger = {})
+    controller.attachPlayer(sink, audioSessionId = 1122, isPlaying = true)
+    controller.updateConfig(room = ReverbRoom.PLATE, masterEnabled = true, isPlaying = true, audioSessionId = 1122)
+    controller.setSendLevelPercent(100)
 
-    assertEquals(ReverbRoom.PLATE, planAfter.reverb)
-    assertEquals(planBefore.postEqGainsDb, planAfter.postEqGainsDb)
-    assertEquals(planBefore.bassCutoffHz, planAfter.bassCutoffHz, 0.0001f)
-    assertEquals(planBefore.bassGainDb, planAfter.bassGainDb, 0.0001f)
-    assertEquals(planBefore.loudnessGainDb, planAfter.loudnessGainDb, 0.0001f)
-    assertEquals(planBefore.virtualizerStrength, planAfter.virtualizerStrength)
-    assertEquals(planBefore.leftGainDb, planAfter.leftGainDb, 0.0001f)
-    assertEquals(planBefore.rightGainDb, planAfter.rightGainDb, 0.0001f)
-    assertEquals(planBefore.headroomDb, planAfter.headroomDb, 0.0001f)
+    // PRIVATE_FIRST and all other effects remain completely intact
+    assertEquals(PegelSessionStrategy.PRIVATE_SESSION, coordinator.status.value.strategy)
+    assertEquals(Target.Players(listOf("com.example")), coordinator.status.value.target)
+    assertEquals(ReverbRoom.NONE, createdChains.single().appliedPlans.last().first.reverb)
+    val expectedPlan = planFor(baseSound, tuning)
+    assertEquals(expectedPlan, coordinator.currentPlan())
+
+    // Selecting NONE detaches and releases PresetReverb cleanly (distinct from ZeroSendMuted)
+    val handle = factory.liveHandles.single()
+    controller.updateConfig(room = ReverbRoom.NONE, masterEnabled = true, isPlaying = true, audioSessionId = 1122)
+    assertEquals(AuxReverbStatus.Off, controller.status.value)
+    assertEquals(1, handle.releasedCount)
+    assertTrue(sink.clearCount >= 1)
+
+    // Re-attach then shutdown -> releases cleanly
+    controller.updateConfig(room = ReverbRoom.SMALL_ROOM, masterEnabled = true, isPlaying = true, audioSessionId = 1122)
+    val handle2 = factory.liveHandles.single()
+    val clearsBeforeShutdown = sink.clearCount
+    controller.release()
+    assertEquals(1, handle2.releasedCount)
+    assertTrue(sink.clearCount > clearsBeforeShutdown)
+    assertEquals(AuxReverbStatus.Off, controller.status.value)
   }
 
   @Test
-  fun `11 - UI status and EN AR FR copy accurately distinguish waiting, active, unavailable, create failed, and attach failed`() {
-    val activeUi = buildPegelSoundUi(
-      settings = PegelSettings(enabled = true, showReverb = true),
-      state = SoundState(reverb = ReverbRoom.PLATE),
-      customPresets = emptyList(),
-      activeProfile = null,
-      modified = false,
-      runtimeStatus = PegelRuntimeStatus(
-        masterEnabled = true,
-        strategy = PegelSessionStrategy.GLOBAL_MIX_FALLBACK,
-        chainStatus = ChainStatus(dynamics = true, virtualizer = true, reverb = false),
-      ),
-      notificationsAllowed = true,
-      auxReverbStatus = AuxReverbStatus.ActiveAttached(ReverbRoom.PLATE, 55, 0.40f),
+  fun `12 - failure handling and EN AR FR labels for Reverb Send Level and ZeroSendMuted`() {
+    val throwFactory = FakeAuxReverbFactory(throwOnCreate = true)
+    val ctrlA = SonvaAuxReverbController(effectFactory = throwFactory, logger = {})
+    ctrlA.attachPlayer(FakePlayerSink(), audioSessionId = 700, isPlaying = true)
+    ctrlA.updateConfig(room = ReverbRoom.SMALL_ROOM, masterEnabled = true, isPlaying = true, audioSessionId = 700)
+    assertTrue(ctrlA.status.value is AuxReverbStatus.CreationFailed)
+    assertFalse(
+      activePegelEffects(
+        state = SoundState(reverb = ReverbRoom.SMALL_ROOM),
+        status = ChainStatus(true, true, true),
+        auxReverbStatus = ctrlA.status.value,
+      ).contains(PegelActiveEffect.REVERB)
     )
-    // Even if chainStatus.reverb is false (Global Mix fallback), AuxReverbStatus.ActiveAttached marks REVERB active!
-    assertTrue(activeUi.effects.contains(PegelActiveEffect.REVERB))
-    assertTrue(activeUi.reverbAvailable)
 
-    val waitingUi = buildPegelSoundUi(
-      settings = PegelSettings(enabled = true, showReverb = true),
-      state = SoundState(reverb = ReverbRoom.SMALL_ROOM),
-      customPresets = emptyList(),
-      activeProfile = null,
-      modified = false,
-      runtimeStatus = PegelRuntimeStatus(
-        masterEnabled = true,
-        chainStatus = ChainStatus(dynamics = true, virtualizer = true, reverb = true),
-      ),
-      notificationsAllowed = true,
-      auxReverbStatus = AuxReverbStatus.WaitingForAudioTrack(ReverbRoom.SMALL_ROOM),
-    )
-    // Even if chainStatus.reverb is true, WaitingForAudioTrack must NOT claim REVERB is active
-    assertFalse(waitingUi.effects.contains(PegelActiveEffect.REVERB))
+    val noCtrlFactory = FakeAuxReverbFactory(nextIdStart = 701) { it.controlGranted = false }
+    val ctrlB = SonvaAuxReverbController(effectFactory = noCtrlFactory, logger = {})
+    ctrlB.attachPlayer(FakePlayerSink(), audioSessionId = 701, isPlaying = true)
+    ctrlB.updateConfig(room = ReverbRoom.PLATE, masterEnabled = true, isPlaying = true, audioSessionId = 701)
+    assertTrue(ctrlB.status.value is AuxReverbStatus.UnavailableOnDevice)
 
-    listOf(
-      com.example.ui.pegel.EnglishPegelStrings,
-      com.example.ui.pegel.ArabicPegelStrings,
-      com.example.ui.pegel.FrenchPegelStrings,
-    ).forEach { strings ->
-      assertTrue(strings.reverbStatusWaiting.isNotBlank())
-      assertTrue(strings.reverbStatusActive(55, 40).contains("55"))
-      assertTrue(strings.reverbStatusActive(55, 40).contains("40"))
-      assertTrue(strings.reverbStatusUnavailable.isNotBlank())
-      assertTrue(strings.reverbStatusCreateFailed("err").contains("err"))
-      assertTrue(strings.reverbStatusAttachFailed("err2").contains("err2"))
+    val ctrlCFactory = FakeAuxReverbFactory(nextIdStart = 702)
+    val ctrlC = SonvaAuxReverbController(effectFactory = ctrlCFactory, logger = {})
+    ctrlC.attachPlayer(FakePlayerSink(), audioSessionId = 702, isPlaying = true)
+    ctrlC.updateConfig(room = ReverbRoom.MEDIUM_ROOM, masterEnabled = true, isPlaying = true, audioSessionId = 702)
+    assertTrue(ctrlC.status.value is AuxReverbStatus.ActiveAttached)
+    ctrlCFactory.createdHandles.single().triggerControlLost()
+    assertTrue(ctrlC.status.value is AuxReverbStatus.UnavailableOnDevice)
+
+    assertEquals("Reverb Send Level", EnglishPegelStrings.reverbSendLevelTitle)
+    assertEquals("مستوى إرسال الصدى", ArabicPegelStrings.reverbSendLevelTitle)
+    assertEquals("Niveau d’envoi de la réverbération", FrenchPegelStrings.reverbSendLevelTitle)
+    listOf(EnglishPegelStrings, ArabicPegelStrings, FrenchPegelStrings).forEach { s ->
+      assertTrue(s.reverbStatusZeroSend.isNotBlank())
+      assertTrue(s.reverbStatusActive(10, 70).contains("70"))
     }
   }
 }

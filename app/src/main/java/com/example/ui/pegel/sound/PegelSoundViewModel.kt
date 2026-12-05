@@ -42,6 +42,9 @@ class PegelSoundViewModel(
   private val onApplyMasterVolume: (Int) -> Unit = { pct ->
     MediaEngineHolder.setMasterVolumePercent(pct, persist = false)
   },
+  private val onApplyReverbSendLevel: (Int) -> Unit = { pct ->
+    MediaEngineHolder.setReverbSendLevelPercent(pct, persist = false)
+  },
   private val onDetachPlayers: () -> Unit = { MediaEngineHolder.detachPlayers() },
   private val onRetryPrivate: () -> Unit = { MediaEngineHolder.retryPrivateSession() },
 ) : AndroidViewModel(application) {
@@ -113,6 +116,17 @@ class PegelSoundViewModel(
     onApplyMasterVolume(clamped)
     viewModelScope.launch {
       repository.store.writeMasterVolumePercent(clamped)
+    }
+  }
+
+  fun setReverbSendLevelPercent(percent: Int) {
+    val clamped = percent.coerceIn(
+      PegelSettings.REVERB_SEND_MIN_PERCENT,
+      PegelSettings.REVERB_SEND_MAX_PERCENT,
+    )
+    onApplyReverbSendLevel(clamped)
+    viewModelScope.launch {
+      repository.store.writeReverbSendLevelPercent(clamped)
     }
   }
 

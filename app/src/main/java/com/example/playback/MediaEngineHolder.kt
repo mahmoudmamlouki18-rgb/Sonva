@@ -116,6 +116,9 @@ object MediaEngineHolder {
   private val _masterVolumePercent = MutableStateFlow(PegelSettings.MASTER_VOLUME_DEFAULT_PERCENT)
   val masterVolumePercent: StateFlow<Int> = _masterVolumePercent.asStateFlow()
 
+  private val _reverbSendLevelPercent = MutableStateFlow(PegelSettings.REVERB_SEND_DEFAULT_PERCENT)
+  val reverbSendLevelPercent: StateFlow<Int> = _reverbSendLevelPercent.asStateFlow()
+
   @Volatile private var hasDirectDspPipeline = false
   @Volatile private var usePegelOnlyMode = false
   @Volatile private var visualizerRequested = false
@@ -182,6 +185,7 @@ object MediaEngineHolder {
 
       masterVolumeProcessor.setMasterVolumePercent(currentPegelSettings.masterVolumePercent)
       _masterVolumePercent.value = currentPegelSettings.masterVolumePercent
+      _reverbSendLevelPercent.value = currentPegelSettings.reverbSendLevelPercent
 
       pegelCoordinator.initialize(
         packageName = ctx.packageName,
@@ -193,12 +197,14 @@ object MediaEngineHolder {
         masterEnabled = currentPegelSettings.enabled,
         playing = exoPlayer.isPlaying,
       )
+      auxReverbController.setSendLevelPercent(currentPegelSettings.reverbSendLevelPercent)
       auxReverbController.attachExoPlayer(exoPlayer)
       auxReverbController.updateConfig(
         room = currentSoundState.reverb,
         masterEnabled = currentPegelSettings.enabled,
         isPlaying = exoPlayer.isPlaying,
         audioSessionId = exoPlayer.audioSessionId,
+        sendLevelPercent = currentPegelSettings.reverbSendLevelPercent,
       )
     } else {
       dspAudioProcessor.updateState(currentEqState)
@@ -261,6 +267,7 @@ object MediaEngineHolder {
           currentActiveProfileId = snap.activeProfileId
           masterVolumeProcessor.setMasterVolumePercent(volPercent)
           _masterVolumePercent.value = volPercent
+          _reverbSendLevelPercent.value = snap.settings.reverbSendLevelPercent
           exoPlayer.volume = resolveSonvaPlayerVolume(usePegelOnly = true, eq)
 
           pegelCoordinator.initialize(
@@ -273,12 +280,14 @@ object MediaEngineHolder {
             masterEnabled = snap.settings.enabled,
             playing = exoPlayer.isPlaying,
           )
+          auxReverbController.setSendLevelPercent(snap.settings.reverbSendLevelPercent)
           auxReverbController.attachExoPlayer(exoPlayer)
           auxReverbController.updateConfig(
             room = snap.working.reverb,
             masterEnabled = snap.settings.enabled,
             isPlaying = exoPlayer.isPlaying,
             audioSessionId = exoPlayer.audioSessionId,
+            sendLevelPercent = snap.settings.reverbSendLevelPercent,
           )
           syncVisualizerPipeline()
           emitPlaybackState()
@@ -472,6 +481,29 @@ object MediaEngineHolder {
   }
 
   /**
+   * Updates SONVA's auxiliary Reverb Send Level (`0..100%`) live without recreating `PresetReverb`.
+   */
+  fun setReverbSendLevelPercent(percent: Int, persist: Boolean = true) {
+    val cleanPercent = percent.coerceIn(
+      PegelSettings.REVERB_SEND_MIN_PERCENT,
+      PegelSettings.REVERB_SEND_MAX_PERCENT,
+    )
+    _reverbSendLevelPercent.value = cleanPercent
+    currentPegelSettings = currentPegelSettings.copy(reverbSendLevelPercent = cleanPercent)
+    if (usePegelOnlyMode) {
+      auxReverbController.setSendLevelPercent(cleanPercent)
+    }
+    if (persist) {
+      val store = pegelSettingsStore ?: appContext?.let(::PegelSettingsStore)?.also { pegelSettingsStore = it }
+      if (store != null) {
+        scope.launch {
+          store.writeReverbSendLevelPercent(cleanPercent)
+        }
+      }
+    }
+  }
+
+  /**
    * Applies Pegel's full [SoundState] directly without SONVA scaling or truncation.
    */
   fun applySoundState(
@@ -514,6 +546,7 @@ object MediaEngineHolder {
 
     masterVolumeProcessor.setMasterVolumePercent(clean.masterVolumePercent)
     _masterVolumePercent.value = clean.masterVolumePercent
+    _reverbSendLevelPercent.value = clean.reverbSendLevelPercent
 
     if (usePegelOnlyMode) {
       player?.volume = 1f
@@ -534,6 +567,7 @@ object MediaEngineHolder {
         masterEnabled = clean.enabled,
         isPlaying = player?.isPlaying == true,
         audioSessionId = player?.audioSessionId ?: 0,
+        sendLevelPercent = clean.reverbSendLevelPercent,
       )
     }
     syncVisualizerPipeline()
@@ -576,6 +610,7 @@ object MediaEngineHolder {
 
     masterVolumeProcessor.setMasterVolumePercent(cleanSettings.masterVolumePercent)
     _masterVolumePercent.value = cleanSettings.masterVolumePercent
+    _reverbSendLevelPercent.value = cleanSettings.reverbSendLevelPercent
 
     if (usePegelOnlyMode) {
       player?.volume = 1f
@@ -595,6 +630,7 @@ object MediaEngineHolder {
         masterEnabled = cleanSettings.enabled,
         isPlaying = player?.isPlaying == true,
         audioSessionId = player?.audioSessionId ?: 0,
+        sendLevelPercent = cleanSettings.reverbSendLevelPercent,
       )
     }
     syncVisualizerPipeline()
