@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.annotation.RequiresApi
 import androidx.media3.common.MediaItem
@@ -89,6 +90,9 @@ object MediaEngineHolder {
 
   @OptIn(UnstableApi::class)
   val masterVolumeProcessor = SonvaMasterVolumeAudioProcessor()
+
+  @OptIn(UnstableApi::class)
+  val diagnosticAudioTrackProvider = SonvaDiagnosticAudioTrackProvider()
 
   private val preEqCutoffsHz = floatArrayOf(
     45f, 90f, 180f, 355f, 710f, 1415f, 2830f, 5650f, 11300f, 20000f,
@@ -314,6 +318,12 @@ object MediaEngineHolder {
 
     val listener = object : Player.Listener {
       override fun onAudioSessionIdChanged(audioSessionId: Int) {
+        Log.i(
+          SONVA_AUX_TRACK_DIAG_TAG,
+          "PLAYER_AUDIO_SESSION_CHANGED newSessionId=$audioSessionId " +
+            "isPlaying=${exoPlayer.isPlaying} playbackState=${exoPlayer.playbackState} " +
+            "thread=${Thread.currentThread().name}"
+        )
         if (usePegelOnlyMode) {
           pegelCoordinator.onAudioSessionIdChanged(audioSessionId)
           auxReverbController.onAudioSessionIdChanged(audioSessionId)
@@ -324,6 +334,12 @@ object MediaEngineHolder {
       }
 
       override fun onIsPlayingChanged(isPlaying: Boolean) {
+        Log.i(
+          SONVA_AUX_TRACK_DIAG_TAG,
+          "PLAYER_IS_PLAYING_CHANGED isPlaying=$isPlaying " +
+            "audioSessionId=${exoPlayer.audioSessionId} playbackState=${exoPlayer.playbackState} " +
+            "posMs=${exoPlayer.currentPosition} thread=${Thread.currentThread().name}"
+        )
         if (usePegelOnlyMode) {
           pegelCoordinator.onPlayingChanged(isPlaying)
           auxReverbController.onPlayingChanged(isPlaying)
@@ -347,6 +363,12 @@ object MediaEngineHolder {
       }
 
       override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+        Log.i(
+          SONVA_AUX_TRACK_DIAG_TAG,
+          "PLAYER_MEDIA_ITEM_TRANSITION mediaId=${mediaItem?.mediaId} reason=$reason " +
+            "audioSessionId=${exoPlayer.audioSessionId} isPlaying=${exoPlayer.isPlaying} " +
+            "thread=${Thread.currentThread().name}"
+        )
         persistPlaybackProgress()
         val current = currentTrackOrNull()
         if (current != null && exoPlayer.isPlaying && current.id != lastRecordedPlayTrackId) {
@@ -359,7 +381,27 @@ object MediaEngineHolder {
         onNotificationUpdate?.invoke()
       }
 
+      override fun onPositionDiscontinuity(
+        oldPosition: Player.PositionInfo,
+        newPosition: Player.PositionInfo,
+        reason: Int,
+      ) {
+        Log.i(
+          SONVA_AUX_TRACK_DIAG_TAG,
+          "PLAYER_POSITION_DISCONTINUITY reason=$reason " +
+            "oldPosMs=${oldPosition.positionMs} newPosMs=${newPosition.positionMs} " +
+            "audioSessionId=${exoPlayer.audioSessionId} isPlaying=${exoPlayer.isPlaying} " +
+            "thread=${Thread.currentThread().name}"
+        )
+      }
+
       override fun onPlaybackStateChanged(playbackState: Int) {
+        Log.i(
+          SONVA_AUX_TRACK_DIAG_TAG,
+          "PLAYER_PLAYBACK_STATE_CHANGED state=$playbackState " +
+            "audioSessionId=${exoPlayer.audioSessionId} isPlaying=${exoPlayer.isPlaying} " +
+            "thread=${Thread.currentThread().name}"
+        )
         if (usePegelOnlyMode) {
           when (playbackState) {
             Player.STATE_ENDED -> {

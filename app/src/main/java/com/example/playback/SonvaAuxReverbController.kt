@@ -126,17 +126,29 @@ class AndroidPresetReverbFactory(
 class ExoPlayerAuxReverbSink(
   private val exoPlayer: ExoPlayer,
   private val isStillValid: () -> Boolean = { true },
+  private val diagLogger: (String) -> Unit = ::safeDiagLog,
 ) : AuxReverbPlayerSink {
   private val playerHandler = Handler(exoPlayer.applicationLooper)
 
   override fun applyAuxEffectInfo(effectId: Int, sendLevel: Float) {
+    val coercedSend = sendLevel.coerceIn(0f, 1f)
     runOnPlayerLooper {
-      exoPlayer.setAuxEffectInfo(AuxEffectInfo(effectId, sendLevel.coerceIn(0f, 1f)))
+      diagLogger(
+        "EXO_SET_AUX_EFFECT_INFO effectId=$effectId sendLevel=$coercedSend " +
+          "playerSessionId=${exoPlayer.audioSessionId} isPlaying=${exoPlayer.isPlaying} " +
+          "playbackState=${exoPlayer.playbackState} thread=${Thread.currentThread().name}"
+      )
+      exoPlayer.setAuxEffectInfo(AuxEffectInfo(effectId, coercedSend))
     }
   }
 
   override fun clearAuxEffectInfo() {
     runOnPlayerLooper {
+      diagLogger(
+        "EXO_CLEAR_AUX_EFFECT_INFO playerSessionId=${exoPlayer.audioSessionId} " +
+          "isPlaying=${exoPlayer.isPlaying} playbackState=${exoPlayer.playbackState} " +
+          "thread=${Thread.currentThread().name}"
+      )
       exoPlayer.clearAuxEffectInfo()
     }
   }
@@ -168,6 +180,7 @@ class SonvaAuxReverbController(
   private val effectFactory: AuxReverbEffectFactory = AndroidPresetReverbFactory(),
   initialSendLevelPercent: Int = DEFAULT_AUX_REVERB_SEND_PERCENT,
   private val logger: (String) -> Unit = { msg -> Log.i(AUX_REVERB_TAG, msg) },
+  private val diagLogger: (String) -> Unit = ::safeDiagLog,
 ) {
   private val lock = Any()
   private val _status = MutableStateFlow<AuxReverbStatus>(AuxReverbStatus.Off)
@@ -198,9 +211,11 @@ class SonvaAuxReverbController(
   @OptIn(UnstableApi::class)
   fun attachExoPlayer(exoPlayer: ExoPlayer) {
     attachPlayer(
-      sink = ExoPlayerAuxReverbSink(exoPlayer) {
-        synchronized(lock) { playerSink != null }
-      },
+      sink = ExoPlayerAuxReverbSink(
+        exoPlayer = exoPlayer,
+        isStillValid = { synchronized(lock) { playerSink != null } },
+        diagLogger = diagLogger,
+      ),
       audioSessionId = exoPlayer.audioSessionId,
       isPlaying = exoPlayer.isPlaying,
     )
@@ -327,19 +342,38 @@ class SonvaAuxReverbController(
       activeEffectId = id
       lastAppliedRoom = null
       logger("Created auxiliary PresetReverb on session 0 with effectId=$id")
+      diagLogger(
+        "PRESET_REVERB_CREATED effectId=$id sessionId=$GLOBAL_SESSION " +
+          "playerSessionId=$audioSessionId room=$room " +
+          "hasControl=${runCatching { created.hasControl() }.getOrNull()} " +
+          "enabled=${runCatching { created.enabled }.getOrNull()} " +
+          "timestampMs=${System.currentTimeMillis()} thread=${Thread.currentThread().name}"
+      )
     }
 
     // Apply preset only when changed, enable effect, verify control, and bind AuxEffectInfo.
     val presetCode = presetCodeOf(room)
     try {
-      if (lastAppliedRoom != room) {
+      val wrotePreset = lastAppliedRoom != room
+      if (wrotePreset) {
         handle.preset = presetCode
         lastAppliedRoom = room
       }
       if (!handle.enabled) {
         handle.enabled = true
       }
-      if (!handle.hasControl()) {
+      val hasCtrl = handle.hasControl()
+      val isEnabledAfterSet = handle.enabled
+      val readBackPreset = runCatching { handle.preset }.getOrNull()
+      diagLogger(
+        "PRESET_REVERB_STATE effectId=$activeEffectId sessionId=$GLOBAL_SESSION " +
+          "playerSessionId=$audioSessionId room=$room wrotePreset=$wrotePreset " +
+          "expectedPreset=$presetCode readBackPreset=$readBackPreset " +
+          "presetMatches=${readBackPreset == presetCode} hasControl=$hasCtrl " +
+          "enabled=$isEnabledAfterSet sendLevelPercent=$sendLevelPercent " +
+          "thread=${Thread.currentThread().name}"
+      )
+      if (!hasCtrl) {
         runCatching { handle.enabled = false }
         runCatching { sink.clearAuxEffectInfo() }
         val reason = "PresetReverb control not granted (effectId=$activeEffectId)"
@@ -347,7 +381,7 @@ class SonvaAuxReverbController(
         _status.value = AuxReverbStatus.UnavailableOnDevice(room, reason)
         return
       }
-      if (!handle.enabled) {
+      if (!isEnabledAfterSet) {
         runCatching { sink.clearAuxEffectInfo() }
         val reason = "PresetReverb failed to enable (effectId=$activeEffectId)"
         logger(reason)
@@ -382,6 +416,11 @@ class SonvaAuxReverbController(
       if (activeHandle !== lostHandle) return
       val room = desiredRoom
       logger("Auxiliary PresetReverb lost control (effectId=$activeEffectId)")
+      diagLogger(
+        "PRESET_REVERB_CONTROL_LOST effectId=$activeEffectId sessionId=$GLOBAL_SESSION " +
+          "room=$room playerSessionId=$audioSessionId timestampMs=${System.currentTimeMillis()} " +
+          "thread=${Thread.currentThread().name}"
+      )
       detachAndReleaseEffectLocked()
       if (masterEnabled && room != ReverbRoom.NONE) {
         _status.value = AuxReverbStatus.UnavailableOnDevice(
@@ -395,6 +434,13 @@ class SonvaAuxReverbController(
   private fun stopSendingWhileInactiveLocked(sink: AuxReverbPlayerSink) {
     val handle = activeHandle
     if (handle != null && activeEffectId > 0) {
+      diagLogger(
+        "PRESET_REVERB_STOP_SENDING effectId=$activeEffectId sessionId=$GLOBAL_SESSION " +
+          "playerSessionId=$audioSessionId room=$desiredRoom sendLevelPercent=$sendLevelPercent " +
+          "isPlaying=$isPlaying hasControl=${runCatching { handle.hasControl() }.getOrNull()} " +
+          "enabledBefore=${runCatching { handle.enabled }.getOrNull()} " +
+          "thread=${Thread.currentThread().name}"
+      )
       runCatching { sink.applyAuxEffectInfo(activeEffectId, 0f) }
       runCatching { if (handle.enabled) handle.enabled = false }
     } else {
@@ -405,6 +451,13 @@ class SonvaAuxReverbController(
   private fun detachAndReleaseEffectLocked() {
     runCatching { playerSink?.clearAuxEffectInfo() }
     activeHandle?.let { handle ->
+      diagLogger(
+        "PRESET_REVERB_RELEASING effectId=$activeEffectId sessionId=$GLOBAL_SESSION " +
+          "lastRoom=$lastAppliedRoom desiredRoom=$desiredRoom playerSessionId=$audioSessionId " +
+          "hasControl=${runCatching { handle.hasControl() }.getOrNull()} " +
+          "enabledBefore=${runCatching { handle.enabled }.getOrNull()} " +
+          "timestampMs=${System.currentTimeMillis()} thread=${Thread.currentThread().name}"
+      )
       runCatching { handle.enabled = false }
       runCatching { handle.release() }
     }

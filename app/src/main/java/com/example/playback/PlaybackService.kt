@@ -109,6 +109,7 @@ class PlaybackService : MediaSessionService() {
         return DefaultAudioSink.Builder(context)
           .setEnableFloatOutput(enableFloatOutput)
           .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+          .setAudioTrackProvider(MediaEngineHolder.diagnosticAudioTrackProvider)
           .setAudioProcessors(
             arrayOf(
               MediaEngineHolder.pcmTapProcessor,
