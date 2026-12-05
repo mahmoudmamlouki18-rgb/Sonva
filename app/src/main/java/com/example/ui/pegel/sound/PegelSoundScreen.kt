@@ -228,7 +228,7 @@ fun PegelSoundScreen(
         icon = Icons.Rounded.Waves,
         index = 5,
         room = s.reverb,
-        available = ui.reverbAvailable,
+        auxReverbStatus = ui.auxReverbStatus,
         onRoom = { room -> vm.mutate { it.copy(reverb = room) } },
       )
     }

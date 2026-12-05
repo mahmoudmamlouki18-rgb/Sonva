@@ -12,6 +12,7 @@
 
     <!-- Realtime Visualizer & System Audio -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
     <!-- Foreground Media Playback -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

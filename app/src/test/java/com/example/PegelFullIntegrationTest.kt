@@ -261,6 +261,7 @@ class PegelFullIntegrationTest {
         chainStatus = ChainStatus(dynamics = true, virtualizer = true, reverb = true),
       )
     )
+    val auxReverbFlow = MutableStateFlow<com.example.playback.AuxReverbStatus>(com.example.playback.AuxReverbStatus.Off)
     var detachCount = 0
     var retryCount = 0
     var lastMasterVolume = -1
@@ -273,6 +274,7 @@ class PegelFullIntegrationTest {
             application = app,
             repository = repo,
             runtimeStatusFlow = statusFlow,
+            auxReverbStatusFlow = auxReverbFlow,
             onApplySound = { s, _ -> lastSound = s },
             onApplySettings = {},
             onApplyMasterVolume = { pct -> lastMasterVolume = pct },
@@ -296,6 +298,7 @@ class PegelFullIntegrationTest {
     awaitUi(vm.ui) { it.state.presetId == "rock" }
     assertEquals("rock", lastSound?.presetId)
 
+    auxReverbFlow.value = com.example.playback.AuxReverbStatus.ActiveAttached(ReverbRoom.PLATE, 77, 0.40f)
     vm.mutate { it.copy(reverb = ReverbRoom.PLATE, balance = 0.5f, bassOn = true, loudnessOn = true, virtualizerOn = true) }
     val updatedUi = awaitUi(vm.ui) {
       it.state.reverb == ReverbRoom.PLATE && it.effects.containsAll(PegelActiveEffect.entries)

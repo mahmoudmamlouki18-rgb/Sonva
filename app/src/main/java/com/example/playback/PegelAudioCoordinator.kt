@@ -121,12 +121,19 @@ class PegelAudioCoordinator(
   private val fixedFactory: EffectChainFactory? = null,
   private val chainFactoryProvider: ((frameDurationMs: Int) -> EffectChainFactory)? = null,
   private val logger: (String) -> Unit = { msg -> Log.i(PEGEL_LOG_TAG, msg) },
+  private val externalReverbManaged: Boolean = false,
 ) {
 
   constructor(
     chainFactory: EffectChainFactory,
     logger: (String) -> Unit = { msg -> Log.i(PEGEL_LOG_TAG, msg) },
-  ) : this(fixedFactory = chainFactory, chainFactoryProvider = null, logger = logger)
+    externalReverbManaged: Boolean = false,
+  ) : this(
+    fixedFactory = chainFactory,
+    chainFactoryProvider = null,
+    logger = logger,
+    externalReverbManaged = externalReverbManaged,
+  )
 
   private var currentFrameDurationMs: Int = 10
   private var chainTracker: SonvaPegelChainTracker = createTracker(currentFrameDurationMs)
@@ -473,7 +480,9 @@ class PegelAudioCoordinator(
         }
       }
       PegelSessionPolicy.AUTO -> {
-        reconcileAutoPostEngineStateLocked(planFor(currentSoundState, currentTuning), engState)
+        val rawPlan = planFor(currentSoundState, currentTuning)
+        val enginePlan = if (externalReverbManaged) rawPlan.copy(reverb = ReverbRoom.NONE) else rawPlan
+        reconcileAutoPostEngineStateLocked(enginePlan, engState)
       }
     }
   }
@@ -538,7 +547,12 @@ class PegelAudioCoordinator(
     isReconciling = true
     try {
       val plan: ChainPlan = planFor(currentSoundState, currentTuning)
-      engine.setPlan(plan)
+      val enginePlan: ChainPlan = if (externalReverbManaged) {
+        plan.copy(reverb = ReverbRoom.NONE)
+      } else {
+        plan
+      }
+      engine.setPlan(enginePlan)
 
       val shouldBeActive = masterEnabled && isPlaying
       if (!shouldBeActive) {
@@ -549,10 +563,10 @@ class PegelAudioCoordinator(
       }
 
       when (sessionPolicy) {
-        PegelSessionPolicy.PRIVATE_FIRST -> reconcilePrivateFirstLocked(plan)
-        PegelSessionPolicy.PLAYERS_ONLY -> reconcilePlayersOnlyLocked(plan)
-        PegelSessionPolicy.GLOBAL_ONLY -> reconcileGlobalOnlyLocked(plan)
-        PegelSessionPolicy.AUTO -> reconcileAutoLocked(plan)
+        PegelSessionPolicy.PRIVATE_FIRST -> reconcilePrivateFirstLocked(enginePlan)
+        PegelSessionPolicy.PLAYERS_ONLY -> reconcilePlayersOnlyLocked(enginePlan)
+        PegelSessionPolicy.GLOBAL_ONLY -> reconcileGlobalOnlyLocked(enginePlan)
+        PegelSessionPolicy.AUTO -> reconcileAutoLocked(enginePlan)
       }
     } finally {
       isReconciling = false
