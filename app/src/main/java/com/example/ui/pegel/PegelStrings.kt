@@ -20,18 +20,6 @@ import kotlin.math.roundToInt
  * device suggestion, backup message, and 10-topic help guide.
  */
 @Immutable
-data class PegelReverbStrings(
-  val globalHint: String,
-  val statusWaiting: String,
-  val statusZeroSend: String,
-  val statusActive: (Int, Int) -> String,
-  val statusUnavailable: String,
-  val statusCreateFailed: (String) -> String,
-  val statusAttachFailed: (String) -> String,
-  val sendLevelTitle: String,
-)
-
-@Immutable
 data class PegelStrings(
   val appTitle: String,
   val backToSonva: String,
@@ -79,7 +67,7 @@ data class PegelStrings(
   val cardBalance: String,
   val loudnessNote: String,
   val effectUnavailable: String,
-  val reverbAux: PegelReverbStrings,
+  val reverbGlobalHint: String,
   val percentValue: (Int) -> String,
   val eqPresetCustom: String,
   val eqSavePreset: String,
@@ -286,15 +274,6 @@ data class PegelStrings(
   val helpDistortionTitle: String,
   val helpDistortionText: String,
 ) {
-  val reverbGlobalHint: String get() = reverbAux.globalHint
-  val reverbStatusWaiting: String get() = reverbAux.statusWaiting
-  val reverbStatusZeroSend: String get() = reverbAux.statusZeroSend
-  val reverbStatusActive: (Int, Int) -> String get() = reverbAux.statusActive
-  val reverbStatusUnavailable: String get() = reverbAux.statusUnavailable
-  val reverbStatusCreateFailed: (String) -> String get() = reverbAux.statusCreateFailed
-  val reverbStatusAttachFailed: (String) -> String get() = reverbAux.statusAttachFailed
-  val reverbSendLevelTitle: String get() = reverbAux.sendLevelTitle
-
   fun presetName(preset: Preset): String {
     if (!preset.builtIn) return preset.name
     return when (preset.id) {
@@ -420,16 +399,7 @@ val EnglishPegelStrings = PegelStrings(
   cardBalance = "Balance",
   loudnessNote = "Pushes average loudness up toward the limiter; dial back if it pumps.",
   effectUnavailable = "Not available on this device or session.",
-  reverbAux = PegelReverbStrings(
-    globalHint = "Reverb only works when attached to a player session, not on the global mix.",
-    statusWaiting = "Waiting for active playback / AudioTrack to attach auxiliary Reverb…",
-    statusZeroSend = "Room selected, but Reverb Send Level is 0% (no audio sent to reverb).",
-    statusActive = { id, pct -> "Auxiliary Reverb active on SONVA output (effect #$id • send $pct%)." },
-    statusUnavailable = "PresetReverb is unsupported or unavailable on this device.",
-    statusCreateFailed = { reason -> "Could not create PresetReverb ($reason)." },
-    statusAttachFailed = { reason -> "Created PresetReverb, but failed to attach to player ($reason)." },
-    sendLevelTitle = "Reverb Send Level",
-  ),
+  reverbGlobalHint = "Reverb only works when attached to a player session, not on the global mix.",
   percentValue = { pct -> "$pct%" },
   eqPresetCustom = "Custom",
   eqSavePreset = "Save as preset",
@@ -672,16 +642,7 @@ val ArabicPegelStrings = PegelStrings(
   cardBalance = "التوازن بين القناتين",
   loudnessNote = "يرفع متوسط الجهارة باتجاه المحدّد؛ خفّضه إذا لاحظت تموجاً مع الإيقاع.",
   effectUnavailable = "غير مدعوم على هذا الجهاز أو هذه الجلسة.",
-  reverbAux = PegelReverbStrings(
-    globalHint = "يعمل الصدى فقط عند الارتباط بجلسة مشغّل خاصة، ولا يعمل على المزيج العام.",
-    statusWaiting = "في انتظار بدء التشغيل وتجهيز مسار الصوت لربط الصدى المساعد…",
-    statusZeroSend = "تم اختيار الغرفة، لكن مستوى إرسال الصدى 0% (لا يُرسل صوت إلى الصدى).",
-    statusActive = { id, pct -> "الصدى المساعد نشط على مخرج سونفا (معرف #$id • إرسال $pct%)." },
-    statusUnavailable = "مؤثر PresetReverb غير مدعوم أو غير متاح على هذا الجهاز.",
-    statusCreateFailed = { reason -> "فشل إنشاء مؤثر الصدى ($reason)." },
-    statusAttachFailed = { reason -> "تم إنشاء الصدى ولكن تعذر ربطه بالمشغل ($reason)." },
-    sendLevelTitle = "مستوى إرسال الصدى",
-  ),
+  reverbGlobalHint = "يعمل الصدى فقط عند الارتباط بجلسة مشغّل خاصة، ولا يعمل على المزيج العام.",
   percentValue = { pct -> "$pct%" },
   eqPresetCustom = "مخصص",
   eqSavePreset = "حفظ كنمط",
@@ -924,16 +885,7 @@ val FrenchPegelStrings = PegelStrings(
   cardBalance = "Balance",
   loudnessNote = "Pousse le niveau moyen vers le limiteur ; réduisez si vous entendez un effet de pompage.",
   effectUnavailable = "Indisponible sur cet appareil ou cette session.",
-  reverbAux = PegelReverbStrings(
-    globalHint = "La réverbération fonctionne uniquement sur une session de lecteur privée.",
-    statusWaiting = "En attente de lecture / piste audio pour attacher la réverbération auxiliaire…",
-    statusZeroSend = "Salle sélectionnée, mais l’envoi est à 0 % (aucun signal envoyé à la réverbération).",
-    statusActive = { id, pct -> "Réverbération auxiliaire active sur SONVA (ID #$id • envoi $pct%)." },
-    statusUnavailable = "PresetReverb n’est pas pris en charge ou est indisponible sur cet appareil.",
-    statusCreateFailed = { reason -> "Impossible de créer PresetReverb ($reason)." },
-    statusAttachFailed = { reason -> "PresetReverb créé, mais impossible de l’attacher au lecteur ($reason)." },
-    sendLevelTitle = "Niveau d’envoi de la réverbération",
-  ),
+  reverbGlobalHint = "La réverbération fonctionne uniquement sur une session de lecteur privée.",
   percentValue = { pct -> "$pct%" },
   eqPresetCustom = "Personnalisé",
   eqSavePreset = "Enregistrer",

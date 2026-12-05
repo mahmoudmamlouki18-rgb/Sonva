@@ -261,7 +261,6 @@ class PegelFullIntegrationTest {
         chainStatus = ChainStatus(dynamics = true, virtualizer = true, reverb = true),
       )
     )
-    val auxReverbFlow = MutableStateFlow<com.example.playback.AuxReverbStatus>(com.example.playback.AuxReverbStatus.Off)
     var detachCount = 0
     var retryCount = 0
     var lastMasterVolume = -1
@@ -274,7 +273,6 @@ class PegelFullIntegrationTest {
             application = app,
             repository = repo,
             runtimeStatusFlow = statusFlow,
-            auxReverbStatusFlow = auxReverbFlow,
             onApplySound = { s, _ -> lastSound = s },
             onApplySettings = {},
             onApplyMasterVolume = { pct -> lastMasterVolume = pct },
@@ -289,6 +287,7 @@ class PegelFullIntegrationTest {
     assertEquals(7, ReverbRoom.entries.size)
 
     vm.setEnabled(true)
+    awaitUi(vm.ui) { it.enabled }
     vm.setMasterVolumePercent(145)
     awaitUi(vm.ui) { it.enabled && it.masterVolumePercent == 145 }
     assertEquals(145, lastMasterVolume)
@@ -298,13 +297,23 @@ class PegelFullIntegrationTest {
     awaitUi(vm.ui) { it.state.presetId == "rock" }
     assertEquals("rock", lastSound?.presetId)
 
-    auxReverbFlow.value = com.example.playback.AuxReverbStatus.ActiveAttached(ReverbRoom.PLATE, 77, 0.40f)
     vm.mutate { it.copy(reverb = ReverbRoom.PLATE, balance = 0.5f, bassOn = true, loudnessOn = true, virtualizerOn = true) }
     val updatedUi = awaitUi(vm.ui) {
       it.state.reverb == ReverbRoom.PLATE && it.effects.containsAll(PegelActiveEffect.entries)
     }
+    assertTrue(updatedUi.reverbAvailable)
+    assertEquals(ReverbRoom.PLATE, lastSound?.reverb)
     assertEquals(0.5f, updatedUi.state.balance, 0.01f)
     assertTrue(updatedUi.headroomDb > 0f)
+
+    // When native ChainStatus.reverb is false (e.g. GlobalMix), REVERB is excluded from active effects
+    statusFlow.value = statusFlow.value.copy(
+      target = Target.GlobalMix,
+      strategy = PegelSessionStrategy.GLOBAL_MIX_FALLBACK,
+      chainStatus = ChainStatus(dynamics = true, virtualizer = true, reverb = false),
+    )
+    val globalMixUi = awaitUi(vm.ui) { !it.reverbAvailable }
+    assertFalse(globalMixUi.effects.contains(PegelActiveEffect.REVERB))
 
     // Save custom preset & reject duplicate
     assertNull(vm.saveAsPreset("Club Punch"))
@@ -502,5 +511,32 @@ class PegelFullIntegrationTest {
     composeRule.waitUntil(timeoutMillis = 3_000) {
       composeRule.onAllNodesWithTag("pegel_master_volume_warning").fetchSemanticsNodes().isNotEmpty()
     }
+
+    // Verify native Pegel Reverb card shows 7 rooms (without Send Level slider) and updates state
+    runBlocking { repo.updateSettings { it.copy(enabled = true, showReverb = true) } }
+    statusFlow.value = PegelRuntimeStatus(
+      masterEnabled = true,
+      strategy = PegelSessionStrategy.PRIVATE_SESSION,
+      target = Target.Players(listOf(context.packageName)),
+      chainStatus = ChainStatus(dynamics = true, virtualizer = true, reverb = true),
+    )
+    composeRule.waitUntil(timeoutMillis = 3_000) {
+      composeRule.onAllNodesWithTag("pegel_reverb_card").fetchSemanticsNodes().isNotEmpty()
+    }
+    composeRule.onNodeWithTag("pegel_reverb_large_hall").performScrollTo().performClick()
+    awaitUi(soundVm.ui) { it.state.reverb == ReverbRoom.LARGE_HALL }
+    assertTrue(composeRule.onAllNodesWithTag("pegel_reverb_send_slider").fetchSemanticsNodes().isEmpty())
+
+    // Global mix shows Pegel's original global-mix hint for Reverb
+    statusFlow.value = PegelRuntimeStatus(
+      masterEnabled = true,
+      strategy = PegelSessionStrategy.GLOBAL_MIX_FALLBACK,
+      target = Target.GlobalMix,
+      chainStatus = ChainStatus(dynamics = true, virtualizer = true, reverb = false),
+    )
+    composeRule.waitUntil(timeoutMillis = 3_000) {
+      composeRule.onAllNodesWithTag("pegel_reverb_unavailable_text").fetchSemanticsNodes().isNotEmpty()
+    }
+    composeRule.onNodeWithText(EnglishPegelStrings.reverbGlobalHint).assertIsDisplayed()
   }
 }

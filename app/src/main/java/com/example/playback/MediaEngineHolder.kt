@@ -10,7 +10,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
 import androidx.annotation.OptIn
 import androidx.annotation.RequiresApi
 import androidx.media3.common.MediaItem
@@ -74,11 +73,8 @@ object MediaEngineHolder {
   private var virtualizer: Virtualizer? = null
   val visualizerEngine = AndroidVisualizerEngine()
 
-  val pegelCoordinator = PegelAudioCoordinator(externalReverbManaged = true)
+  val pegelCoordinator = PegelAudioCoordinator(externalReverbManaged = false)
   val pegelStatus: StateFlow<PegelRuntimeStatus> = pegelCoordinator.status
-
-  val auxReverbController = SonvaAuxReverbController()
-  val auxReverbStatus: StateFlow<AuxReverbStatus> = auxReverbController.status
 
   @OptIn(UnstableApi::class)
   val dspAudioProcessor = SonvaDspAudioProcessor()
@@ -90,9 +86,6 @@ object MediaEngineHolder {
 
   @OptIn(UnstableApi::class)
   val masterVolumeProcessor = SonvaMasterVolumeAudioProcessor()
-
-  @OptIn(UnstableApi::class)
-  val diagnosticAudioTrackProvider = SonvaDiagnosticAudioTrackProvider()
 
   private val preEqCutoffsHz = floatArrayOf(
     45f, 90f, 180f, 355f, 710f, 1415f, 2830f, 5650f, 11300f, 20000f,
@@ -119,9 +112,6 @@ object MediaEngineHolder {
 
   private val _masterVolumePercent = MutableStateFlow(PegelSettings.MASTER_VOLUME_DEFAULT_PERCENT)
   val masterVolumePercent: StateFlow<Int> = _masterVolumePercent.asStateFlow()
-
-  private val _reverbSendLevelPercent = MutableStateFlow(PegelSettings.REVERB_SEND_DEFAULT_PERCENT)
-  val reverbSendLevelPercent: StateFlow<Int> = _reverbSendLevelPercent.asStateFlow()
 
   @Volatile private var hasDirectDspPipeline = false
   @Volatile private var usePegelOnlyMode = false
@@ -189,7 +179,6 @@ object MediaEngineHolder {
 
       masterVolumeProcessor.setMasterVolumePercent(currentPegelSettings.masterVolumePercent)
       _masterVolumePercent.value = currentPegelSettings.masterVolumePercent
-      _reverbSendLevelPercent.value = currentPegelSettings.reverbSendLevelPercent
 
       pegelCoordinator.initialize(
         packageName = ctx.packageName,
@@ -200,15 +189,6 @@ object MediaEngineHolder {
         frameDurationMs = currentPegelSettings.frameDurationMs,
         masterEnabled = currentPegelSettings.enabled,
         playing = exoPlayer.isPlaying,
-      )
-      auxReverbController.setSendLevelPercent(currentPegelSettings.reverbSendLevelPercent)
-      auxReverbController.attachExoPlayer(exoPlayer)
-      auxReverbController.updateConfig(
-        room = currentSoundState.reverb,
-        masterEnabled = currentPegelSettings.enabled,
-        isPlaying = exoPlayer.isPlaying,
-        audioSessionId = exoPlayer.audioSessionId,
-        sendLevelPercent = currentPegelSettings.reverbSendLevelPercent,
       )
     } else {
       dspAudioProcessor.updateState(currentEqState)
@@ -252,12 +232,6 @@ object MediaEngineHolder {
               currentSoundState = nextSound.normalized()
               currentActiveProfileId = profileId
               pegelCoordinator.updateSoundState(currentSoundState)
-              auxReverbController.updateConfig(
-                room = currentSoundState.reverb,
-                masterEnabled = currentPegelSettings.enabled,
-                isPlaying = player?.isPlaying == true,
-                audioSessionId = player?.audioSessionId ?: 0,
-              )
             }
           },
         )
@@ -271,7 +245,6 @@ object MediaEngineHolder {
           currentActiveProfileId = snap.activeProfileId
           masterVolumeProcessor.setMasterVolumePercent(volPercent)
           _masterVolumePercent.value = volPercent
-          _reverbSendLevelPercent.value = snap.settings.reverbSendLevelPercent
           exoPlayer.volume = resolveSonvaPlayerVolume(usePegelOnly = true, eq)
 
           pegelCoordinator.initialize(
@@ -283,15 +256,6 @@ object MediaEngineHolder {
             frameDurationMs = snap.settings.frameDurationMs,
             masterEnabled = snap.settings.enabled,
             playing = exoPlayer.isPlaying,
-          )
-          auxReverbController.setSendLevelPercent(snap.settings.reverbSendLevelPercent)
-          auxReverbController.attachExoPlayer(exoPlayer)
-          auxReverbController.updateConfig(
-            room = snap.working.reverb,
-            masterEnabled = snap.settings.enabled,
-            isPlaying = exoPlayer.isPlaying,
-            audioSessionId = exoPlayer.audioSessionId,
-            sendLevelPercent = snap.settings.reverbSendLevelPercent,
           )
           syncVisualizerPipeline()
           emitPlaybackState()
@@ -318,15 +282,8 @@ object MediaEngineHolder {
 
     val listener = object : Player.Listener {
       override fun onAudioSessionIdChanged(audioSessionId: Int) {
-        Log.i(
-          SONVA_AUX_TRACK_DIAG_TAG,
-          "PLAYER_AUDIO_SESSION_CHANGED newSessionId=$audioSessionId " +
-            "isPlaying=${exoPlayer.isPlaying} playbackState=${exoPlayer.playbackState} " +
-            "thread=${Thread.currentThread().name}"
-        )
         if (usePegelOnlyMode) {
           pegelCoordinator.onAudioSessionIdChanged(audioSessionId)
-          auxReverbController.onAudioSessionIdChanged(audioSessionId)
           syncVisualizerPipeline()
         } else {
           attachAudioEffects(audioSessionId)
@@ -334,15 +291,8 @@ object MediaEngineHolder {
       }
 
       override fun onIsPlayingChanged(isPlaying: Boolean) {
-        Log.i(
-          SONVA_AUX_TRACK_DIAG_TAG,
-          "PLAYER_IS_PLAYING_CHANGED isPlaying=$isPlaying " +
-            "audioSessionId=${exoPlayer.audioSessionId} playbackState=${exoPlayer.playbackState} " +
-            "posMs=${exoPlayer.currentPosition} thread=${Thread.currentThread().name}"
-        )
         if (usePegelOnlyMode) {
           pegelCoordinator.onPlayingChanged(isPlaying)
-          auxReverbController.onPlayingChanged(isPlaying)
         }
         if (isPlaying) {
           VideoPlaybackEngine.pauseIfPlaying()
@@ -363,12 +313,6 @@ object MediaEngineHolder {
       }
 
       override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-        Log.i(
-          SONVA_AUX_TRACK_DIAG_TAG,
-          "PLAYER_MEDIA_ITEM_TRANSITION mediaId=${mediaItem?.mediaId} reason=$reason " +
-            "audioSessionId=${exoPlayer.audioSessionId} isPlaying=${exoPlayer.isPlaying} " +
-            "thread=${Thread.currentThread().name}"
-        )
         persistPlaybackProgress()
         val current = currentTrackOrNull()
         if (current != null && exoPlayer.isPlaying && current.id != lastRecordedPlayTrackId) {
@@ -381,37 +325,11 @@ object MediaEngineHolder {
         onNotificationUpdate?.invoke()
       }
 
-      override fun onPositionDiscontinuity(
-        oldPosition: Player.PositionInfo,
-        newPosition: Player.PositionInfo,
-        reason: Int,
-      ) {
-        Log.i(
-          SONVA_AUX_TRACK_DIAG_TAG,
-          "PLAYER_POSITION_DISCONTINUITY reason=$reason " +
-            "oldPosMs=${oldPosition.positionMs} newPosMs=${newPosition.positionMs} " +
-            "audioSessionId=${exoPlayer.audioSessionId} isPlaying=${exoPlayer.isPlaying} " +
-            "thread=${Thread.currentThread().name}"
-        )
-      }
-
       override fun onPlaybackStateChanged(playbackState: Int) {
-        Log.i(
-          SONVA_AUX_TRACK_DIAG_TAG,
-          "PLAYER_PLAYBACK_STATE_CHANGED state=$playbackState " +
-            "audioSessionId=${exoPlayer.audioSessionId} isPlaying=${exoPlayer.isPlaying} " +
-            "thread=${Thread.currentThread().name}"
-        )
         if (usePegelOnlyMode) {
           when (playbackState) {
-            Player.STATE_ENDED -> {
-              pegelCoordinator.onPlaybackEnded()
-              auxReverbController.onPlayingChanged(false)
-            }
-            Player.STATE_IDLE -> {
-              pegelCoordinator.onPlaybackStopped()
-              auxReverbController.onPlayingChanged(false)
-            }
+            Player.STATE_ENDED -> pegelCoordinator.onPlaybackEnded()
+            Player.STATE_IDLE -> pegelCoordinator.onPlaybackStopped()
             else -> pegelCoordinator.checkControlHealth()
           }
         }
@@ -439,7 +357,6 @@ object MediaEngineHolder {
     pcmTapProcessor.tapEnabled = false
     masterVolumeProcessor.reset()
     visualizerEngine.release()
-    auxReverbController.release()
     pegelCoordinator.shutdown()
     releaseDynamicsProcessing()
     runCatching { equalizer?.release() }
@@ -523,29 +440,6 @@ object MediaEngineHolder {
   }
 
   /**
-   * Updates SONVA's auxiliary Reverb Send Level (`0..100%`) live without recreating `PresetReverb`.
-   */
-  fun setReverbSendLevelPercent(percent: Int, persist: Boolean = true) {
-    val cleanPercent = percent.coerceIn(
-      PegelSettings.REVERB_SEND_MIN_PERCENT,
-      PegelSettings.REVERB_SEND_MAX_PERCENT,
-    )
-    _reverbSendLevelPercent.value = cleanPercent
-    currentPegelSettings = currentPegelSettings.copy(reverbSendLevelPercent = cleanPercent)
-    if (usePegelOnlyMode) {
-      auxReverbController.setSendLevelPercent(cleanPercent)
-    }
-    if (persist) {
-      val store = pegelSettingsStore ?: appContext?.let(::PegelSettingsStore)?.also { pegelSettingsStore = it }
-      if (store != null) {
-        scope.launch {
-          store.writeReverbSendLevelPercent(cleanPercent)
-        }
-      }
-    }
-  }
-
-  /**
    * Applies Pegel's full [SoundState] directly without SONVA scaling or truncation.
    */
   fun applySoundState(
@@ -559,12 +453,6 @@ object MediaEngineHolder {
     if (usePegelOnlyMode) {
       player?.volume = 1f
       pegelCoordinator.updateSoundState(clean)
-      auxReverbController.updateConfig(
-        room = clean.reverb,
-        masterEnabled = currentPegelSettings.enabled,
-        isPlaying = player?.isPlaying == true,
-        audioSessionId = player?.audioSessionId ?: 0,
-      )
     }
     if (persist) {
       val store = pegelSettingsStore ?: appContext?.let(::PegelSettingsStore)?.also { pegelSettingsStore = it }
@@ -588,7 +476,6 @@ object MediaEngineHolder {
 
     masterVolumeProcessor.setMasterVolumePercent(clean.masterVolumePercent)
     _masterVolumePercent.value = clean.masterVolumePercent
-    _reverbSendLevelPercent.value = clean.reverbSendLevelPercent
 
     if (usePegelOnlyMode) {
       player?.volume = 1f
@@ -604,13 +491,6 @@ object MediaEngineHolder {
       if (clean.enabled != previous.enabled) {
         pegelCoordinator.setMasterEnabled(clean.enabled)
       }
-      auxReverbController.updateConfig(
-        room = currentSoundState.reverb,
-        masterEnabled = clean.enabled,
-        isPlaying = player?.isPlaying == true,
-        audioSessionId = player?.audioSessionId ?: 0,
-        sendLevelPercent = clean.reverbSendLevelPercent,
-      )
     }
     syncVisualizerPipeline()
 
@@ -652,7 +532,6 @@ object MediaEngineHolder {
 
     masterVolumeProcessor.setMasterVolumePercent(cleanSettings.masterVolumePercent)
     _masterVolumePercent.value = cleanSettings.masterVolumePercent
-    _reverbSendLevelPercent.value = cleanSettings.reverbSendLevelPercent
 
     if (usePegelOnlyMode) {
       player?.volume = 1f
@@ -666,13 +545,6 @@ object MediaEngineHolder {
         soundState = cleanSound,
         tuning = cleanSettings.tuning,
         masterEnabled = cleanSettings.enabled,
-      )
-      auxReverbController.updateConfig(
-        room = cleanSound.reverb,
-        masterEnabled = cleanSettings.enabled,
-        isPlaying = player?.isPlaying == true,
-        audioSessionId = player?.audioSessionId ?: 0,
-        sendLevelPercent = cleanSettings.reverbSendLevelPercent,
       )
     }
     syncVisualizerPipeline()
@@ -716,12 +588,6 @@ object MediaEngineHolder {
         soundState = preservedSound,
         tuning = mappedTuning,
         masterEnabled = state.enabled,
-      )
-      auxReverbController.updateConfig(
-        room = preservedSound.reverb,
-        masterEnabled = state.enabled,
-        isPlaying = player?.isPlaying == true,
-        audioSessionId = player?.audioSessionId ?: 0,
       )
       if (persist) {
         val store = pegelSettingsStore ?: appContext?.let(::PegelSettingsStore)?.also { pegelSettingsStore = it }

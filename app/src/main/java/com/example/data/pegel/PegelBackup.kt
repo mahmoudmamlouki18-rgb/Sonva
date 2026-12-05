@@ -105,7 +105,6 @@ object BackupCodec {
           put("mode", modeWire)
           put("sonva_session_policy", settings.sessionPolicy.name)
           put("sonva_master_volume_percent", settings.masterVolumePercent)
-          put("sonva_reverb_send_level_percent", settings.reverbSendLevelPercent)
           put("bassCutoffHz", settings.tuning.bassCutoffHz)
           put("bassMaxDb", settings.tuning.bassMaxDb)
           put("loudnessMaxDb", settings.tuning.loudnessMaxDb)
@@ -167,11 +166,6 @@ object BackupCodec {
       } else {
         def.masterVolumePercent
       }
-      val reverbSendPercent = if (sObj.has("sonva_reverb_send_level_percent")) {
-        sObj.optInt("sonva_reverb_send_level_percent", def.reverbSendLevelPercent)
-      } else {
-        def.reverbSendLevelPercent
-      }
       PegelSettings(
         enabled = def.enabled,
         sessionPolicy = resolvedPolicy,
@@ -184,7 +178,6 @@ object BackupCodec {
         showBalance = sObj.optBoolean("showBalance", def.showBalance),
         frameDurationMs = sObj.optInt("frameDurationMs", def.frameDurationMs),
         masterVolumePercent = volPercent,
-        reverbSendLevelPercent = reverbSendPercent,
       ).normalized()
     }
     val devices = objects(root.optJSONArray("devices")).mapNotNull { o ->

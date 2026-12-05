@@ -54,13 +54,11 @@ data class PegelSettings(
   val showBalance: Boolean = false,
   val frameDurationMs: Int = 10,
   val masterVolumePercent: Int = MASTER_VOLUME_DEFAULT_PERCENT,
-  val reverbSendLevelPercent: Int = REVERB_SEND_DEFAULT_PERCENT,
 ) {
   fun normalized(): PegelSettings = copy(
     tuning = tuning.normalized(),
     frameDurationMs = frameDurationMs.coerceIn(FRAME_MIN_MS, FRAME_MAX_MS),
     masterVolumePercent = masterVolumePercent.coerceIn(MASTER_VOLUME_MIN_PERCENT, MASTER_VOLUME_MAX_PERCENT),
-    reverbSendLevelPercent = reverbSendLevelPercent.coerceIn(REVERB_SEND_MIN_PERCENT, REVERB_SEND_MAX_PERCENT),
   )
 
   companion object {
@@ -69,9 +67,6 @@ data class PegelSettings(
     const val MASTER_VOLUME_MIN_PERCENT = 0
     const val MASTER_VOLUME_DEFAULT_PERCENT = 100
     const val MASTER_VOLUME_MAX_PERCENT = 180
-    const val REVERB_SEND_MIN_PERCENT = 0
-    const val REVERB_SEND_DEFAULT_PERCENT = 40
-    const val REVERB_SEND_MAX_PERCENT = 100
   }
 }
 
@@ -99,7 +94,6 @@ object PegelPrefKeys {
   val PEGEL_DYNAMIC_COLOR = booleanPreferencesKey("pegel_dynamic_color")
 
   val SONVA_MASTER_VOLUME_PERCENT = intPreferencesKey("sonva_master_volume_percent")
-  val SONVA_REVERB_SEND_LEVEL_PERCENT = intPreferencesKey("sonva_reverb_send_level_percent")
 }
 
 class PegelSettingsStore(
@@ -134,11 +128,6 @@ class PegelSettingsStore(
       .coerceIn(PegelSettings.MASTER_VOLUME_MIN_PERCENT, PegelSettings.MASTER_VOLUME_MAX_PERCENT)
   }
 
-  val reverbSendLevelPercentFlow: Flow<Int> = safeData.map { p ->
-    (p[PegelPrefKeys.SONVA_REVERB_SEND_LEVEL_PERCENT] ?: PegelSettings.REVERB_SEND_DEFAULT_PERCENT)
-      .coerceIn(PegelSettings.REVERB_SEND_MIN_PERCENT, PegelSettings.REVERB_SEND_MAX_PERCENT)
-  }
-
   suspend fun readSnapshot(): PegelStoredSnapshot = decodeSnapshot(safeData.first())
 
   suspend fun rawPreferences(): Preferences = safeData.first()
@@ -160,16 +149,6 @@ class PegelSettingsStore(
     )
     dataStore.edit { prefs ->
       prefs[PegelPrefKeys.SONVA_MASTER_VOLUME_PERCENT] = clamped
-    }
-  }
-
-  suspend fun writeReverbSendLevelPercent(percent: Int) {
-    val clamped = percent.coerceIn(
-      PegelSettings.REVERB_SEND_MIN_PERCENT,
-      PegelSettings.REVERB_SEND_MAX_PERCENT,
-    )
-    dataStore.edit { prefs ->
-      prefs[PegelPrefKeys.SONVA_REVERB_SEND_LEVEL_PERCENT] = clamped
     }
   }
 
@@ -249,7 +228,6 @@ class PegelSettingsStore(
     prefs[PegelPrefKeys.PEGEL_SHOW_BALANCE] = settings.showBalance
     prefs[PegelPrefKeys.PEGEL_FRAME_DURATION_MS] = settings.frameDurationMs
     prefs[PegelPrefKeys.SONVA_MASTER_VOLUME_PERCENT] = settings.masterVolumePercent
-    prefs[PegelPrefKeys.SONVA_REVERB_SEND_LEVEL_PERCENT] = settings.reverbSendLevelPercent
   }
 
   private fun decodeSnapshot(p: Preferences): PegelStoredSnapshot {
@@ -268,7 +246,6 @@ class PegelSettingsStore(
       showBalance = p[PegelPrefKeys.PEGEL_SHOW_BALANCE] ?: def.showBalance,
       frameDurationMs = p[PegelPrefKeys.PEGEL_FRAME_DURATION_MS] ?: def.frameDurationMs,
       masterVolumePercent = p[PegelPrefKeys.SONVA_MASTER_VOLUME_PERCENT] ?: def.masterVolumePercent,
-      reverbSendLevelPercent = p[PegelPrefKeys.SONVA_REVERB_SEND_LEVEL_PERCENT] ?: def.reverbSendLevelPercent,
     ).normalized()
 
     val working = p[PegelPrefKeys.PEGEL_WORKING_STATE]

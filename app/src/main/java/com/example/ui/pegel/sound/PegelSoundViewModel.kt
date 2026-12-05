@@ -11,7 +11,6 @@ import com.example.data.pegel.PegelNameException
 import com.example.data.pegel.PegelProfile
 import com.example.data.pegel.PegelSettings
 import com.example.data.pegel.SonvaPegelRepository
-import com.example.playback.AuxReverbStatus
 import com.example.playback.MediaEngineHolder
 import com.example.playback.PegelRuntimeStatus
 import com.example.playback.pegel.BUILT_IN_PRESETS
@@ -32,7 +31,6 @@ class PegelSoundViewModel(
   application: Application,
   private val repository: SonvaPegelRepository = MediaEngineHolder.ensurePegelRepository(application),
   private val runtimeStatusFlow: StateFlow<PegelRuntimeStatus> = MediaEngineHolder.pegelStatus,
-  private val auxReverbStatusFlow: StateFlow<AuxReverbStatus> = MediaEngineHolder.auxReverbStatus,
   private val onApplySound: (SoundState, Long?) -> Unit = { s, id ->
     MediaEngineHolder.applySoundState(s, activeProfileId = id, persist = false)
   },
@@ -41,9 +39,6 @@ class PegelSoundViewModel(
   },
   private val onApplyMasterVolume: (Int) -> Unit = { pct ->
     MediaEngineHolder.setMasterVolumePercent(pct, persist = false)
-  },
-  private val onApplyReverbSendLevel: (Int) -> Unit = { pct ->
-    MediaEngineHolder.setReverbSendLevelPercent(pct, persist = false)
   },
   private val onDetachPlayers: () -> Unit = { MediaEngineHolder.detachPlayers() },
   private val onRetryPrivate: () -> Unit = { MediaEngineHolder.retryPrivateSession() },
@@ -61,9 +56,8 @@ class PegelSoundViewModel(
 
   private val statusAndNotifFlow = combine(
     runtimeStatusFlow,
-    auxReverbStatusFlow,
     notificationsAllowed,
-    ::Triple,
+    ::Pair,
   )
 
   val ui: StateFlow<PegelSoundUi> = combine(
@@ -71,7 +65,7 @@ class PegelSoundViewModel(
     repository.customPresetsFlow,
     profileMetaFlow,
     statusAndNotifFlow,
-  ) { snap, presets, meta, (runtimeStatus, auxReverbStatus, notifOk) ->
+  ) { snap, presets, meta, (runtimeStatus, notifOk) ->
     buildPegelSoundUi(
       settings = snap.settings,
       state = snap.working,
@@ -80,7 +74,6 @@ class PegelSoundViewModel(
       modified = meta.modified,
       runtimeStatus = runtimeStatus,
       notificationsAllowed = notifOk,
-      auxReverbStatus = auxReverbStatus,
     )
   }.stateIn(
     scope = viewModelScope,
@@ -93,7 +86,6 @@ class PegelSoundViewModel(
       modified = false,
       runtimeStatus = runtimeStatusFlow.value,
       notificationsAllowed = true,
-      auxReverbStatus = auxReverbStatusFlow.value,
     ),
   )
 
@@ -116,17 +108,6 @@ class PegelSoundViewModel(
     onApplyMasterVolume(clamped)
     viewModelScope.launch {
       repository.store.writeMasterVolumePercent(clamped)
-    }
-  }
-
-  fun setReverbSendLevelPercent(percent: Int) {
-    val clamped = percent.coerceIn(
-      PegelSettings.REVERB_SEND_MIN_PERCENT,
-      PegelSettings.REVERB_SEND_MAX_PERCENT,
-    )
-    onApplyReverbSendLevel(clamped)
-    viewModelScope.launch {
-      repository.store.writeReverbSendLevelPercent(clamped)
     }
   }
 

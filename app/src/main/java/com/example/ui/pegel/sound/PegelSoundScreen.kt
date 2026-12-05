@@ -228,10 +228,9 @@ fun PegelSoundScreen(
         icon = Icons.Rounded.Waves,
         index = 5,
         room = s.reverb,
-        sendLevelPercent = ui.reverbSendLevelPercent,
-        auxReverbStatus = ui.auxReverbStatus,
+        available = ui.reverbAvailable,
+        isGlobalMix = ui.target is Target.GlobalMix,
         onRoom = { room -> vm.mutate { it.copy(reverb = room) } },
-        onSendLevelChange = vm::setReverbSendLevelPercent,
       )
     }
 
