@@ -3,6 +3,7 @@ package com.example.ui.pegel.sound
 import com.example.data.pegel.PegelProfile
 import com.example.data.pegel.PegelSessionPolicy
 import com.example.data.pegel.PegelSettings
+import com.example.playback.AuxReverbStatus
 import com.example.playback.PegelRuntimeStatus
 import com.example.playback.PegelSessionStrategy
 import com.example.playback.pegel.BUILT_IN_PRESETS
@@ -47,6 +48,7 @@ data class PegelSoundUi(
   val notice: PegelNotice? = null,
   val virtualizerAvailable: Boolean = true,
   val reverbAvailable: Boolean = true,
+  val auxReverbStatus: AuxReverbStatus = AuxReverbStatus.Off,
   val showReverb: Boolean = false,
   val showBalance: Boolean = false,
   val masterVolumePercent: Int = PegelSettings.MASTER_VOLUME_DEFAULT_PERCENT,
@@ -58,12 +60,20 @@ data class PegelSoundUi(
 fun activePegelEffects(
   state: SoundState,
   status: ChainStatus?,
+  auxReverbStatus: AuxReverbStatus = AuxReverbStatus.Off,
 ): List<PegelActiveEffect> = buildList {
   if (state.eqOn && state.gainsDb.any { abs(it) >= 0.05f }) add(PegelActiveEffect.EQUALIZER)
   if (state.bassOn && state.bassStrength > 0f && status?.dynamics != false) add(PegelActiveEffect.BASS)
   if (state.loudnessOn && state.loudnessStrength > 0f) add(PegelActiveEffect.LOUDNESS)
   if (state.virtualizerOn && state.virtualizerStrength > 0f && status?.virtualizer != false) add(PegelActiveEffect.VIRTUALIZER)
-  if (state.reverb != ReverbRoom.NONE && status?.reverb != false) add(PegelActiveEffect.REVERB)
+  if (
+    state.reverb != ReverbRoom.NONE &&
+    auxReverbStatus is AuxReverbStatus.ActiveAttached &&
+    auxReverbStatus.room == state.reverb &&
+    auxReverbStatus.sendLevel > 0f
+  ) {
+    add(PegelActiveEffect.REVERB)
+  }
   if (abs(state.balance) >= 0.01f) add(PegelActiveEffect.BALANCE)
 }
 
@@ -75,6 +85,7 @@ fun buildPegelSoundUi(
   modified: Boolean,
   runtimeStatus: PegelRuntimeStatus,
   notificationsAllowed: Boolean,
+  auxReverbStatus: AuxReverbStatus = AuxReverbStatus.Off,
 ): PegelSoundUi {
   val chainStatus = runtimeStatus.chainStatus.takeIf { settings.enabled }
   val engineFailed = runtimeStatus.strategy == PegelSessionStrategy.FAILED
@@ -85,6 +96,9 @@ fun buildPegelSoundUi(
     !notificationsAllowed -> PegelNotice.NOTIFICATIONS_OFF
     else -> null
   }
+  val effectiveAuxReverb = if (settings.enabled) auxReverbStatus else AuxReverbStatus.Off
+  val reverbAvailable = effectiveAuxReverb !is AuxReverbStatus.UnavailableOnDevice &&
+    effectiveAuxReverb !is AuxReverbStatus.CreationFailed
   return PegelSoundUi(
     enabled = settings.enabled,
     state = state,
@@ -93,7 +107,7 @@ fun buildPegelSoundUi(
     target = runtimeStatus.target,
     sessionStrategy = runtimeStatus.strategy,
     sessionPolicy = settings.sessionPolicy,
-    effects = if (settings.enabled) activePegelEffects(state, chainStatus) else emptyList(),
+    effects = if (settings.enabled) activePegelEffects(state, chainStatus, effectiveAuxReverb) else emptyList(),
     headroomDb = if (settings.enabled && chainStatus?.dynamics != false) {
       planFor(state, settings.tuning).headroomDb
     } else {
@@ -101,7 +115,8 @@ fun buildPegelSoundUi(
     },
     notice = notice,
     virtualizerAvailable = chainStatus?.virtualizer ?: true,
-    reverbAvailable = chainStatus?.reverb ?: true,
+    reverbAvailable = reverbAvailable,
+    auxReverbStatus = effectiveAuxReverb,
     showReverb = settings.showReverb,
     showBalance = settings.showBalance,
     masterVolumePercent = settings.masterVolumePercent,

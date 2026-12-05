@@ -11,6 +11,7 @@ import com.example.data.pegel.PegelNameException
 import com.example.data.pegel.PegelProfile
 import com.example.data.pegel.PegelSettings
 import com.example.data.pegel.SonvaPegelRepository
+import com.example.playback.AuxReverbStatus
 import com.example.playback.MediaEngineHolder
 import com.example.playback.PegelRuntimeStatus
 import com.example.playback.pegel.BUILT_IN_PRESETS
@@ -31,6 +32,7 @@ class PegelSoundViewModel(
   application: Application,
   private val repository: SonvaPegelRepository = MediaEngineHolder.ensurePegelRepository(application),
   private val runtimeStatusFlow: StateFlow<PegelRuntimeStatus> = MediaEngineHolder.pegelStatus,
+  private val auxReverbStatusFlow: StateFlow<AuxReverbStatus> = MediaEngineHolder.auxReverbStatus,
   private val onApplySound: (SoundState, Long?) -> Unit = { s, id ->
     MediaEngineHolder.applySoundState(s, activeProfileId = id, persist = false)
   },
@@ -56,8 +58,9 @@ class PegelSoundViewModel(
 
   private val statusAndNotifFlow = combine(
     runtimeStatusFlow,
+    auxReverbStatusFlow,
     notificationsAllowed,
-    ::Pair,
+    ::Triple,
   )
 
   val ui: StateFlow<PegelSoundUi> = combine(
@@ -65,7 +68,7 @@ class PegelSoundViewModel(
     repository.customPresetsFlow,
     profileMetaFlow,
     statusAndNotifFlow,
-  ) { snap, presets, meta, (runtimeStatus, notifOk) ->
+  ) { snap, presets, meta, (runtimeStatus, auxReverbStatus, notifOk) ->
     buildPegelSoundUi(
       settings = snap.settings,
       state = snap.working,
@@ -74,6 +77,7 @@ class PegelSoundViewModel(
       modified = meta.modified,
       runtimeStatus = runtimeStatus,
       notificationsAllowed = notifOk,
+      auxReverbStatus = auxReverbStatus,
     )
   }.stateIn(
     scope = viewModelScope,
@@ -86,6 +90,7 @@ class PegelSoundViewModel(
       modified = false,
       runtimeStatus = runtimeStatusFlow.value,
       notificationsAllowed = true,
+      auxReverbStatus = auxReverbStatusFlow.value,
     ),
   )
 

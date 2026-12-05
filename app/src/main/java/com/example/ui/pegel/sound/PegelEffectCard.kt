@@ -31,6 +31,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.data.pegel.PegelSettings
+import com.example.playback.AuxReverbStatus
 import com.example.playback.pegel.ReverbRoom
 import com.example.ui.pegel.LocalPegelStrings
 import com.example.ui.pegel.PegelSectionCard
@@ -210,8 +211,7 @@ fun PegelReverbCard(
   icon: ImageVector,
   index: Int,
   room: ReverbRoom,
-  available: Boolean = true,
-  isGlobalMix: Boolean = false,
+  auxReverbStatus: AuxReverbStatus = AuxReverbStatus.Off,
   onRoom: (ReverbRoom) -> Unit,
 ) {
   val strings = LocalPegelStrings.current
@@ -221,15 +221,6 @@ fun PegelReverbCard(
     index = index,
     modifier = Modifier.testTag("pegel_reverb_card"),
   ) {
-    if (!available) {
-      Text(
-        text = if (isGlobalMix) strings.reverbGlobalHint else strings.effectUnavailable,
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.testTag("pegel_reverb_unavailable_text"),
-      )
-      return@PegelSectionCard
-    }
     PegelWrapRow(horizontalSpacing = 8.dp, verticalSpacing = 4.dp) {
       ReverbRoom.entries.forEach { r ->
         FilterChip(
@@ -239,6 +230,31 @@ fun PegelReverbCard(
           modifier = Modifier.testTag("pegel_reverb_${r.name.lowercase()}"),
         )
       }
+    }
+    val statusText: Pair<String, Boolean>? = when (auxReverbStatus) {
+      is AuxReverbStatus.ActiveAttached ->
+        strings.reverbStatusActive(auxReverbStatus.effectId) to false
+      is AuxReverbStatus.WaitingForAudioTrack ->
+        strings.reverbStatusWaiting to false
+      is AuxReverbStatus.UnavailableOnDevice ->
+        strings.reverbStatusUnavailable to true
+      is AuxReverbStatus.CreationFailed ->
+        strings.reverbStatusCreateFailed(auxReverbStatus.reason) to true
+      is AuxReverbStatus.AttachFailed ->
+        strings.reverbStatusAttachFailed(auxReverbStatus.reason) to true
+      AuxReverbStatus.Off -> if (room != ReverbRoom.NONE) {
+        strings.soundMasterOff to false
+      } else {
+        null
+      }
+    }
+    statusText?.let { (message, isError) ->
+      Text(
+        text = message,
+        style = MaterialTheme.typography.bodySmall,
+        color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.testTag("pegel_reverb_status_text"),
+      )
     }
   }
 }

@@ -73,8 +73,11 @@ object MediaEngineHolder {
   private var virtualizer: Virtualizer? = null
   val visualizerEngine = AndroidVisualizerEngine()
 
-  val pegelCoordinator = PegelAudioCoordinator(externalReverbManaged = false)
+  val pegelCoordinator = PegelAudioCoordinator(externalReverbManaged = true)
   val pegelStatus: StateFlow<PegelRuntimeStatus> = pegelCoordinator.status
+
+  val auxReverbController = SonvaAuxReverbController()
+  val auxReverbStatus: StateFlow<AuxReverbStatus> = auxReverbController.status
 
   @OptIn(UnstableApi::class)
   val dspAudioProcessor = SonvaDspAudioProcessor()
@@ -190,6 +193,13 @@ object MediaEngineHolder {
         masterEnabled = currentPegelSettings.enabled,
         playing = exoPlayer.isPlaying,
       )
+      auxReverbController.attachExoPlayer(exoPlayer)
+      auxReverbController.updateConfig(
+        room = currentSoundState.reverb,
+        masterEnabled = currentPegelSettings.enabled,
+        isPlaying = exoPlayer.isPlaying,
+        audioSessionId = exoPlayer.audioSessionId,
+      )
     } else {
       dspAudioProcessor.updateState(currentEqState)
     }
@@ -232,6 +242,12 @@ object MediaEngineHolder {
               currentSoundState = nextSound.normalized()
               currentActiveProfileId = profileId
               pegelCoordinator.updateSoundState(currentSoundState)
+              auxReverbController.updateConfig(
+                room = currentSoundState.reverb,
+                masterEnabled = currentPegelSettings.enabled,
+                isPlaying = player?.isPlaying == true,
+                audioSessionId = player?.audioSessionId ?: 0,
+              )
             }
           },
         )
@@ -256,6 +272,13 @@ object MediaEngineHolder {
             frameDurationMs = snap.settings.frameDurationMs,
             masterEnabled = snap.settings.enabled,
             playing = exoPlayer.isPlaying,
+          )
+          auxReverbController.attachExoPlayer(exoPlayer)
+          auxReverbController.updateConfig(
+            room = snap.working.reverb,
+            masterEnabled = snap.settings.enabled,
+            isPlaying = exoPlayer.isPlaying,
+            audioSessionId = exoPlayer.audioSessionId,
           )
           syncVisualizerPipeline()
           emitPlaybackState()
@@ -284,6 +307,7 @@ object MediaEngineHolder {
       override fun onAudioSessionIdChanged(audioSessionId: Int) {
         if (usePegelOnlyMode) {
           pegelCoordinator.onAudioSessionIdChanged(audioSessionId)
+          auxReverbController.onAudioSessionIdChanged(audioSessionId)
           syncVisualizerPipeline()
         } else {
           attachAudioEffects(audioSessionId)
@@ -293,6 +317,7 @@ object MediaEngineHolder {
       override fun onIsPlayingChanged(isPlaying: Boolean) {
         if (usePegelOnlyMode) {
           pegelCoordinator.onPlayingChanged(isPlaying)
+          auxReverbController.onPlayingChanged(isPlaying)
         }
         if (isPlaying) {
           VideoPlaybackEngine.pauseIfPlaying()
@@ -328,8 +353,14 @@ object MediaEngineHolder {
       override fun onPlaybackStateChanged(playbackState: Int) {
         if (usePegelOnlyMode) {
           when (playbackState) {
-            Player.STATE_ENDED -> pegelCoordinator.onPlaybackEnded()
-            Player.STATE_IDLE -> pegelCoordinator.onPlaybackStopped()
+            Player.STATE_ENDED -> {
+              pegelCoordinator.onPlaybackEnded()
+              auxReverbController.onPlayingChanged(false)
+            }
+            Player.STATE_IDLE -> {
+              pegelCoordinator.onPlaybackStopped()
+              auxReverbController.onPlayingChanged(false)
+            }
             else -> pegelCoordinator.checkControlHealth()
           }
         }
@@ -357,6 +388,7 @@ object MediaEngineHolder {
     pcmTapProcessor.tapEnabled = false
     masterVolumeProcessor.reset()
     visualizerEngine.release()
+    auxReverbController.release()
     pegelCoordinator.shutdown()
     releaseDynamicsProcessing()
     runCatching { equalizer?.release() }
@@ -453,6 +485,12 @@ object MediaEngineHolder {
     if (usePegelOnlyMode) {
       player?.volume = 1f
       pegelCoordinator.updateSoundState(clean)
+      auxReverbController.updateConfig(
+        room = clean.reverb,
+        masterEnabled = currentPegelSettings.enabled,
+        isPlaying = player?.isPlaying == true,
+        audioSessionId = player?.audioSessionId ?: 0,
+      )
     }
     if (persist) {
       val store = pegelSettingsStore ?: appContext?.let(::PegelSettingsStore)?.also { pegelSettingsStore = it }
@@ -491,6 +529,12 @@ object MediaEngineHolder {
       if (clean.enabled != previous.enabled) {
         pegelCoordinator.setMasterEnabled(clean.enabled)
       }
+      auxReverbController.updateConfig(
+        room = currentSoundState.reverb,
+        masterEnabled = clean.enabled,
+        isPlaying = player?.isPlaying == true,
+        audioSessionId = player?.audioSessionId ?: 0,
+      )
     }
     syncVisualizerPipeline()
 
@@ -546,6 +590,12 @@ object MediaEngineHolder {
         tuning = cleanSettings.tuning,
         masterEnabled = cleanSettings.enabled,
       )
+      auxReverbController.updateConfig(
+        room = cleanSound.reverb,
+        masterEnabled = cleanSettings.enabled,
+        isPlaying = player?.isPlaying == true,
+        audioSessionId = player?.audioSessionId ?: 0,
+      )
     }
     syncVisualizerPipeline()
   }
@@ -588,6 +638,12 @@ object MediaEngineHolder {
         soundState = preservedSound,
         tuning = mappedTuning,
         masterEnabled = state.enabled,
+      )
+      auxReverbController.updateConfig(
+        room = preservedSound.reverb,
+        masterEnabled = state.enabled,
+        isPlaying = player?.isPlaying == true,
+        audioSessionId = player?.audioSessionId ?: 0,
       )
       if (persist) {
         val store = pegelSettingsStore ?: appContext?.let(::PegelSettingsStore)?.also { pegelSettingsStore = it }
